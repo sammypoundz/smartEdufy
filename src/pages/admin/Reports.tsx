@@ -75,8 +75,86 @@ interface ExcelRow {
 }
 
 const TERMS = ['First Term', 'Second Term', 'Third Term'];
+const A4_WIDTH_PX = (210 * 96) / 25.4;
+const A4_HEIGHT_PX = (297 * 96) / 25.4;
 
 const sanitiseFileName = (name: string) => name.replace(/[\\/*?:"<>|]/g, '_').slice(0, 200);
+
+const waitForPrintResources = async (doc: Document) => {
+  await Promise.all(Array.from(doc.images).map(image => image.complete
+    ? Promise.resolve()
+    : new Promise<void>(resolve => {
+      image.onload = () => resolve();
+      image.onerror = () => resolve();
+    })));
+  await doc.fonts.ready;
+};
+
+const fitReportCardsToA4 = (doc: Document) => {
+  const style = doc.createElement('style');
+  style.textContent = '@page { size: A4 portrait; margin: 0; }';
+  doc.head.appendChild(style);
+  const findRoot = (container: HTMLElement) =>
+    container.querySelector<HTMLElement>('.rc, .legacy-result-card') ||
+    (container.children.length === 1
+      ? container.firstElementChild as HTMLElement | null
+      : null);
+
+  const pageWrappers = Array.from(
+    doc.querySelectorAll<HTMLElement>('.report-card-print-page'),
+  );
+  const roots = pageWrappers.length
+    ? pageWrappers
+      .map(page => {
+        page.style.position = 'relative';
+        page.style.width = '210mm';
+        page.style.height = '297mm';
+        page.style.overflow = 'hidden';
+        page.style.breakAfter = 'page';
+        page.style.pageBreakAfter = 'always';
+        return findRoot(page);
+      })
+      .filter((root): root is HTMLElement => root !== null)
+    : [findRoot(doc.body)].filter(
+      (root): root is HTMLElement => root !== null,
+    );
+
+  if (pageWrappers.length) {
+    const lastPage = pageWrappers[pageWrappers.length - 1];
+    lastPage.style.breakAfter = 'auto';
+    lastPage.style.pageBreakAfter = 'auto';
+  }
+
+  doc.documentElement.style.margin = '0';
+  doc.documentElement.style.padding = '0';
+  doc.documentElement.style.width = '210mm';
+  doc.body.style.margin = '0';
+  doc.body.style.padding = '0';
+  doc.body.style.width = '210mm';
+  doc.body.style.position = 'relative';
+  if (pageWrappers.length) {
+    doc.body.style.height = 'auto';
+    doc.body.style.overflow = 'visible';
+  } else if (roots.length) {
+    doc.body.style.height = '297mm';
+    doc.body.style.overflow = 'hidden';
+  } else {
+    doc.body.style.height = 'auto';
+    doc.body.style.overflow = 'visible';
+  }
+
+  roots.forEach(root => {
+    root.style.position = 'absolute';
+    root.style.top = '0';
+    root.style.left = '0';
+    root.style.margin = '0';
+    root.style.transformOrigin = 'top left';
+    const width = Math.max(root.scrollWidth, root.offsetWidth);
+    const height = Math.max(root.scrollHeight, root.offsetHeight);
+    const scale = Math.min(1, A4_WIDTH_PX / width, A4_HEIGHT_PX / height);
+    root.style.transform = `scale(${scale * 0.995})`;
+  });
+};
 
 export default function AdminReports() {
   const { theme } = useTheme();
@@ -100,10 +178,9 @@ export default function AdminReports() {
   const [downloadingAll, setDownloadingAll] = useState(false);
   const [printingAll, setPrintingAll] = useState(false);
   const [downloadingSingle, setDownloadingSingle] = useState<string | null>(null);
+  const [templatePreviewLoading, setTemplatePreviewLoading] = useState(false);
 
-  // Assigned report-card template for the selected class/session/term. When a
-  // template exists, cards are rendered/downloaded with it (backend resolves
-  // specific-term over all-terms); when null, the built-in card is used.
+  // The backend resolves a class assignment first, then the school default.
   const [assignedTemplate, setAssignedTemplate] = useState<{ id: string; name: string; version: number } | null>(null);
   const [templateHtml, setTemplateHtml] = useState<string | null>(null); // bound HTML for the open card
 
@@ -398,44 +475,57 @@ export default function AdminReports() {
       toast.error('No result cards to print');
       return;
     }
+    const printWindow = window.open('', '_blank');
+    if (!printWindow) {
+      toast.error('Allow pop-ups to print all report cards');
+      return;
+    }
     setPrintingAll(true);
     try {
-      const yearName = academicYears.find(y => y.id === selectedAcademicYearId)?.name || '';
-      let htmlContent = `<!DOCTYPE html><html><head><title>Result Cards - ${yearName} ${selectedTerm}</title>
-        <style>
-          body { font-family: Arial, sans-serif; margin: 20px; background: white; color: black; }
-          .card { page-break-after: always; margin-bottom: 40px; padding: 20px; border: 1px solid #ccc; border-radius: 8px; }
-          .card:last-child { page-break-after: auto; }
-          table { width: 100%; border-collapse: collapse; margin-top: 20px; }
-          th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
-          th { background-color: #f2f2f2; }
-          .header { text-align: center; margin-bottom: 20px; }
-          .total-row { font-weight: bold; background-color: #f9f9f9; }
-        </style>
-      </head><body>`;
-      for (const card of resultCards) {
-        htmlContent += `<div class="card"><div class="header"><h2>${card.studentName}</h2>
-          <p>Admission No: ${card.admissionNumber || '—'} | Session: ${yearName} | Term: ${selectedTerm}</p></div>
-          <table><thead><tr><th>Subject</th><th>1CA</th><th>2CA</th><th>3CA</th><th>CA Total</th><th>Exam</th><th>Total</th><th>Grade</th></tr></thead><tbody>`;
-        for (const sub of card.subjects) {
-          htmlContent += `<tr><td>${sub.subjectName}</td><td>${sub.ca1}</td><td>${sub.ca2}</td><td>${sub.ca3}</td><td>${sub.ca}</td><td>${sub.exam}</td><td>${sub.total}</td><td>${sub.grade}</td></tr>`;
-        }
-        htmlContent += `<tr class="total-row"><td><strong>TOTAL / AVERAGE</strong></td><td></td><td></td><td></td><td></td><td></td>
-          <td><strong>${card.totalScore}</strong></td><td><strong>${card.average.toFixed(2)}% (${card.overallGrade})</strong></td></tr>
-          </tbody></table></div>`;
+      const previews: string[] = [];
+      const batchSize = 5;
+      for (let i = 0; i < resultCards.length; i += batchSize) {
+        const batch = resultCards.slice(i, i + batchSize);
+        const batchPreviews = await Promise.all(batch.map(async card => {
+          const res = await api.get(
+            `/report-cards/student/${card.studentId}/preview?academicSessionId=${encodeURIComponent(selectedAcademicYearId)}&term=${encodeURIComponent(selectedTerm)}`,
+            token,
+          );
+          if (!res.ok) {
+            throw new Error(`Failed to load the report card for ${card.studentName}`);
+          }
+          const data = await res.json();
+          if (typeof data.html !== 'string' || !data.html) {
+            throw new Error(`No report-card template was returned for ${card.studentName}`);
+          }
+          return data.html as string;
+        }));
+        previews.push(...batchPreviews);
       }
-      htmlContent += `</body></html>`;
-      const printWindow = window.open('', '_blank');
-      if (printWindow) {
-        printWindow.document.write(htmlContent);
-        printWindow.document.close();
-        printWindow.print();
-        printWindow.close();
-      }
-      toast.success('Print window opened');
+
+      const parsedDocuments = previews.map(html =>
+        new DOMParser().parseFromString(html, 'text/html')
+      );
+      const firstDocument = parsedDocuments[0];
+      const pages = parsedDocuments
+        .map(doc => `<section class="report-card-print-page">${doc.body.innerHTML}</section>`)
+        .join('');
+      printWindow.document.open();
+      printWindow.document.write(`<!doctype html><html><head>
+        ${firstDocument.head.innerHTML}
+        <title>Report Cards - ${selectedTerm}</title>
+        </head><body>${pages}</body></html>`);
+      printWindow.document.close();
+
+      await waitForPrintResources(printWindow.document);
+      fitReportCardsToA4(printWindow.document);
+      printWindow.focus();
+      printWindow.print();
+      toast.success('Report cards ready to print');
     } catch (err: any) {
       console.error('Print all error:', err);
-      toast.error('Failed to prepare print view');
+      printWindow.close();
+      toast.error(err.message || 'Failed to prepare report cards for printing');
     } finally {
       setPrintingAll(false);
     }
@@ -445,21 +535,24 @@ export default function AdminReports() {
     setSelectedCard(card);
     setShowModal(true);
     setTemplateHtml(null);
-    // With an assigned template, show the real bound template instead of the
-    // built-in table.
-    if (assignedTemplate && token) {
-      try {
-        const res = await api.get(
-          `/report-cards/student/${card.studentId}/preview?academicSessionId=${encodeURIComponent(selectedAcademicYearId)}&term=${encodeURIComponent(selectedTerm)}`,
-          token,
-        );
-        if (res.ok) {
-          const data = await res.json();
-          setTemplateHtml(data.html || null);
-        }
-      } catch {
-        setTemplateHtml(null); // fall back to built-in card
+    if (!token) return;
+    setTemplatePreviewLoading(true);
+    try {
+      const res = await api.get(
+        `/report-cards/student/${card.studentId}/preview?academicSessionId=${encodeURIComponent(selectedAcademicYearId)}&term=${encodeURIComponent(selectedTerm)}`,
+        token,
+      );
+      if (!res.ok) throw new Error('Could not load the report-card template');
+      const data = await res.json();
+      if (typeof data.html !== 'string' || !data.html) {
+        throw new Error('No report-card template was returned');
       }
+      setTemplateHtml(data.html);
+    } catch (err: any) {
+      setTemplateHtml(null);
+      toast.error(err.message || 'Could not load the report-card template');
+    } finally {
+      setTemplatePreviewLoading(false);
     }
   };
 
@@ -475,52 +568,55 @@ export default function AdminReports() {
     iframe.style.border = '0';
     document.body.appendChild(iframe);
     const doc = iframe.contentWindow?.document;
-    if (!doc) return;
+    if (!doc) {
+      iframe.remove();
+      toast.error('Could not prepare the report card for printing');
+      return;
+    }
     doc.open();
     doc.write(html);
     doc.close();
     const win = iframe.contentWindow!;
-    const cleanup = () => setTimeout(() => iframe.remove(), 500);
-    if (win.document.readyState === 'complete') {
-      win.focus();
-      win.print();
-      cleanup();
-    } else {
-      iframe.onload = () => {
+    const print = async () => {
+      try {
+        await waitForPrintResources(win.document);
+        fitReportCardsToA4(win.document);
         win.focus();
         win.print();
-        cleanup();
-      };
-    }
+      } catch (error) {
+        console.error('Report card print preparation failed:', error);
+        toast.error('Could not prepare the report card for A4 printing');
+      } finally {
+        window.setTimeout(() => iframe.remove(), 500);
+      }
+    };
+    if (win.document.readyState === 'complete') void print();
+    else iframe.onload = () => void print();
   };
 
   const printModal = () => {
+    if (templatePreviewLoading) return;
     const yearName = academicYears.find(y => y.id === selectedAcademicYearId)?.name || '';
-    // Assigned template: print the exact bound template HTML.
+    // Print the exact bound class-assigned or school-default template HTML.
     if (templateHtml) {
       printViaIframe(templateHtml);
       return;
     }
     const printContent = document.getElementById('result-card-print');
     if (!printContent) return;
-    const printWindow = window.open('', '_blank');
-    if (printWindow) {
-      printWindow.document.write(`
-        <html><head><title>Result Card - ${selectedCard?.studentName}</title>
+    printViaIframe(`
+        <!doctype html><html><head><title>Result Card - ${selectedCard?.studentName}</title>
         <style>
-          body { font-family: Arial, sans-serif; margin: 20px; }
+          body { font-family: Arial, sans-serif; }
+          .legacy-result-card { width: 100%; padding: 20px; }
           table { width: 100%; border-collapse: collapse; margin-top: 20px; }
           th, td { border: 1px solid #ddd; padding: 8px; text-align: left; }
           th { background-color: #f2f2f2; }
           .header { text-align: center; margin-bottom: 20px; }
           .total-row { font-weight: bold; background-color: #f9f9f9; }
         </style>
-        </head><body>${printContent.innerHTML.replace('—', `${yearName} | Term: ${selectedTerm}`)}</body></html>
+        </head><body><main class="legacy-result-card">${printContent.innerHTML.replace('—', `${yearName} | Term: ${selectedTerm}`)}</main></body></html>
       `);
-      printWindow.document.close();
-      printWindow.print();
-      printWindow.close();
-    }
   };
 
   if (classes.length === 0 && !loading) return <div className="p-8">Loading...</div>;
@@ -640,13 +736,17 @@ export default function AdminReports() {
         {showModal && selectedCard && (
           <>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setShowModal(false)} className="fixed inset-0 bg-black/50 backdrop-blur-sm z-40" />
-            <motion.div initial={{ scale: 0.95, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.95, opacity: 0 }}
-              className="fixed inset-0 flex items-center justify-center z-50 p-4 overflow-y-auto">
-              <div className={`w-full max-w-4xl rounded-2xl shadow-2xl overflow-hidden ${theme === 'dark' ? 'bg-gray-900' : 'bg-white'}`}>
-                <div className="flex justify-between items-center p-6 border-b border-gray-200 dark:border-gray-700">
+            <motion.div
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              transition={{ type: 'tween', duration: 0.25 }}
+              className={`fixed inset-0 z-50 flex h-screen w-screen flex-col overflow-hidden ${theme === 'dark' ? 'bg-gray-900' : 'bg-white'}`}
+            >
+                <div className="flex shrink-0 justify-between items-center p-6 border-b border-gray-200 dark:border-gray-700">
                   <h3 className={`text-xl font-bold ${theme === 'dark' ? 'text-white' : 'text-gray-900'}`}>Result Card - {selectedCard.studentName}</h3>
                   <div className="flex gap-2">
-                    <button onClick={printModal} className={`p-2 rounded-lg transition-colors ${theme === 'dark' ? 'text-gray-400 hover:text-white hover:bg-white/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'}`} title="Print"><PrinterIcon className="h-5 w-5" /></button>
+                    <button onClick={printModal} disabled={templatePreviewLoading} className={`p-2 rounded-lg transition-colors disabled:opacity-50 ${theme === 'dark' ? 'text-gray-400 hover:text-white hover:bg-white/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'}`} title="Print"><PrinterIcon className="h-5 w-5" /></button>
                     <button onClick={() => setShowModal(false)} className={`p-2 rounded-lg transition-colors ${theme === 'dark' ? 'text-gray-400 hover:text-white hover:bg-white/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'}`}><XMarkIcon className="h-5 w-5" /></button>
                   </div>
                 </div>
@@ -657,16 +757,20 @@ export default function AdminReports() {
                     </span>
                   </div>
                 )}
-                {templateHtml ? (
-                  <div className="max-h-[70vh] overflow-y-auto bg-white">
+                {templatePreviewLoading ? (
+                  <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-gray-500">
+                    Loading report-card template...
+                  </div>
+                ) : templateHtml ? (
+                  <div className="min-h-0 flex-1 overflow-y-auto bg-white">
                     <iframe
                       title="Report card preview"
                       srcDoc={templateHtml}
-                      className="w-full h-[70vh] border-0"
+                      className="h-full min-h-[70vh] w-full border-0"
                     />
                   </div>
                 ) : (
-                <div className="p-6 max-h-[80vh] overflow-y-auto" id="result-card-print">
+                <div className="min-h-0 flex-1 overflow-y-auto p-6" id="result-card-print">
                   <div className="text-center mb-6">
                     <h2 className={`text-2xl font-bold ${theme === 'dark' ? 'text-white' : 'text-gray-900'}`}>{selectedCard.studentName}</h2>
                     <p className={`text-sm ${theme === 'dark' ? 'text-gray-400' : 'text-gray-600'}`}>
@@ -702,9 +806,9 @@ export default function AdminReports() {
                   </div>
                 </div>
                 )}
-                <div className="flex justify-end gap-3 p-6 border-t border-gray-200 dark:border-gray-700">
+                <div className="flex shrink-0 justify-end gap-3 p-6 border-t border-gray-200 dark:border-gray-700">
                   <button onClick={() => setShowModal(false)} className={`px-4 py-2 rounded-lg ${theme === 'dark' ? 'bg-gray-700 text-gray-200' : 'bg-gray-200 text-gray-700'}`}>Close</button>
-                  {assignedTemplate && selectedCard && (
+                  {selectedCard && token && (
                     <button onClick={async () => {
                       setDownloadingSingle(selectedCard.studentId);
                       try {
@@ -729,7 +833,6 @@ export default function AdminReports() {
                   )}
                   <button onClick={() => { downloadSingleCard(selectedCard); setShowModal(false); }} className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700">Download Excel</button>
                 </div>
-              </div>
             </motion.div>
           </>
         )}

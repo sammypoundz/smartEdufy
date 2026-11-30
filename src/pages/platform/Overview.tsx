@@ -331,7 +331,7 @@ export default function PlatformOverview() {
               <span className="flex items-center gap-2">
                 <CpuChipIcon className="w-4 h-4 text-blue-500" /> AI Provider
               </span>
-              <span className="text-blue-600 font-bold">Gemini</span>
+              <span className="text-blue-600 font-bold">OpenRouter</span>
             </div>
             <div className="flex items-center justify-between">
               <span className="flex items-center gap-2">

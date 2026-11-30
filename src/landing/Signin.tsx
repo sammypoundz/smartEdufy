@@ -1131,6 +1131,19 @@ export default function SmartEdufySignIn({ setCurrentPage, initialAuth = 'Sign I
               </p>
             </div>
 
+            {activeNav === 'Sign Up' && isMobile && (
+              <div style={styles.mobileWriteup}>
+                <p style={styles.mobileWriteupEyebrow}>SmartEdufy AI</p>
+                <h2 style={styles.mobileWriteupHeading}>
+                  An AI-Powered Education Ecosystem
+                </h2>
+                <p style={styles.mobileWriteupBody}>
+                  AI-powered timetabling, testing and reporting — built
+                  for African schools of every size.
+                </p>
+              </div>
+            )}
+
             {/* Role Selector Pills */}
             {(activeNav === 'Sign In' || activeNav === 'Sign Up') && (
               <div style={styles.roleSelector}>
@@ -1230,21 +1243,6 @@ export default function SmartEdufySignIn({ setCurrentPage, initialAuth = 'Sign I
             {/* SIGN UP FORM */}
             {activeNav === 'Sign Up' && (
               <>
-              {/* Mobile-only writeup — the hero panel (which carries the
-                  AI writeup on desktop) is hidden on mobile, so introduce
-                  the sign-up experience with a short writeup instead. */}
-              {isMobile && (
-                <div style={styles.mobileWriteup}>
-                  <p style={styles.mobileWriteupEyebrow}>SmartEdufy AI</p>
-                  <h2 style={styles.mobileWriteupHeading}>
-                    An AI-Powered Education Ecosystem
-                  </h2>
-                  <p style={styles.mobileWriteupBody}>
-                    AI-powered timetabling, testing and reporting — built
-                    for African schools of every size.
-                  </p>
-                </div>
-              )}
               <form style={styles.form} onSubmit={handleSignUp}>
                 <div style={styles.formGroup}>
                   <label style={styles.label} htmlFor="fullName">Full Name</label>

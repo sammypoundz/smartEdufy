@@ -32,6 +32,9 @@ import {
   DocumentTextIcon,
   ClockIcon,
   ArchiveBoxIcon,
+  MinusIcon,
+  PlusIcon,
+  ChevronLeftIcon,
 } from "@heroicons/react/24/outline";
 import { api } from "../../utils/api";
 import { useTheme } from "../../contexts/ThemeContext";
@@ -41,6 +44,7 @@ import { useTheme } from "../../contexts/ThemeContext";
 interface TemplateSummary {
   id: string;
   name: string;
+  isDefault?: boolean;
   description?: string | null;
   status: string;
   academicLevel?: string | null;
@@ -73,7 +77,7 @@ interface YearRow {
   terms?: { id: string; name: string }[];
 }
 
-type View = "dashboard" | "upload" | "generating" | "compare" | "assign";
+type View = "dashboard" | "upload" | "generating" | "compare" | "assign" | "editor";
 
 const STATUS_STYLES: Record<string, { label: string; cls: string }> = {
   DRAFT: {
@@ -129,6 +133,7 @@ export default function ReportDesigner() {
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [active, setActive] = useState<TemplateFull | null>(null);
+  const [schoolBranding, setSchoolBranding] = useState<{ name: string; logoUrl: string }>({ name: "", logoUrl: "" });
 
   // upload form
   const [file, setFile] = useState<File | null>(null);
@@ -161,6 +166,48 @@ export default function ReportDesigner() {
     "ALL_TERMS" | "SPECIFIC_TERM"
   >("ALL_TERMS");
   const [existingAssignments, setExistingAssignments] = useState<any[]>([]);
+  // editor view state
+  const [editorHtml, setEditorHtml] = useState("");
+  const [editorCss, setEditorCss] = useState("");
+  const [editorPreview, setEditorPreview] = useState("");
+  const [editorBusy, setEditorBusy] = useState(false);
+  const [creatingDefault, setCreatingDefault] = useState(false);
+  const [editorTab, setEditorTab] = useState<"elements" | "layouts" | "design" | "layers">("elements");
+  const [editorZoom, setEditorZoom] = useState(72);
+  const [editorDirty, setEditorDirty] = useState(false);
+  const [editorPreviewMode, setEditorPreviewMode] = useState(false);
+  const [fullscreenPreviewScale, setFullscreenPreviewScale] = useState(0.65);
+  const [editorHistory, setEditorHistory] = useState<{ html: string; css: string }[]>([]);
+  const [editorHistoryIndex, setEditorHistoryIndex] = useState(-1);
+  const [primaryColor, setPrimaryColor] = useState("#1d4ed8");
+  const [secondaryColor, setSecondaryColor] = useState("#dbeafe");
+  const [headingFont, setHeadingFont] = useState("Segoe UI");
+  const [bodyFont, setBodyFont] = useState("Segoe UI");
+  const [pageOrientation, setPageOrientation] = useState<"portrait" | "landscape">("portrait");
+  const [selectedSectionIndex, setSelectedSectionIndex] = useState<number | null>(null);
+  const [selectedSectionIndices, setSelectedSectionIndices] = useState<number[]>([]);
+  const [selectedSectionContent, setSelectedSectionContent] = useState("");
+  const [selectedSectionName, setSelectedSectionName] = useState("");
+  const editorIframeRef = useRef<HTMLIFrameElement>(null);
+  const selectedSectionIndicesRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    selectedSectionIndicesRef.current = selectedSectionIndices;
+  }, [selectedSectionIndices]);
+
+  useEffect(() => {
+    if (!editorPreviewMode) return;
+    const fitPreview = () => {
+      const pageWidth = pageOrientation === "portrait" ? 794 : 1123;
+      const pageHeight = pageOrientation === "portrait" ? 1123 : 794;
+      setFullscreenPreviewScale(
+        Math.min((window.innerWidth - 40) / pageWidth, (window.innerHeight - 92) / pageHeight, 1),
+      );
+    };
+    fitPreview();
+    window.addEventListener("resize", fitPreview);
+    return () => window.removeEventListener("resize", fitPreview);
+  }, [editorPreviewMode, pageOrientation]);
 
   // ------------------------------------------------------------ data
 
@@ -182,6 +229,29 @@ export default function ReportDesigner() {
   useEffect(() => {
     loadTemplates();
   }, [loadTemplates]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.get("/settings/general")
+      .then(async (res) => {
+        if (!res.ok) throw new Error("Failed to load school branding");
+        const data = await res.json();
+        if (!cancelled) {
+          setSchoolBranding({
+            name: data.schoolName || "",
+            logoUrl: data.logoUrl || "",
+          });
+        }
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          console.error("Could not load school branding for the report preview", error);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // processing stage ticker while a generation is in flight
   useEffect(() => {
@@ -454,6 +524,507 @@ export default function ReportDesigner() {
     }
   };
 
+  const doSetDefault = async (t: TemplateSummary) => {
+    setBusy(`default:${t.id}`);
+    try {
+      const res = await api.post(`/report-templates/${t.id}/default`, {});
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || "Could not set the default template");
+      }
+      toast.success(`${t.name} is now the school default report card`);
+      await loadTemplates();
+    } catch (e: any) {
+      toast.error(e.message || "Could not set the default template");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // ---------------------------- default template & editor ----------------------------
+
+  /** One-click: create (or fetch) the school's DEFAULT report card template. */
+  const doCreateDefault = async () => {
+    setCreatingDefault(true);
+    try {
+      const res = await api.post("/report-templates/create-default", {});
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error((data as any)?.error || "Could not create the default template");
+      }
+      const data = await res.json();
+      toast.success(
+        data.created
+          ? "Default template created, pre-filled with your school's details"
+          : "Default template already exists. Opening it in the editor...",
+      );
+      await loadTemplates();
+      const full = await api.get(`/report-templates/${data.template.id}`);
+      if (full.ok) {
+        const t: TemplateFull = await full.json();
+        setActive(t);
+        openEditor(t);
+      }
+    } catch (e: any) {
+      toast.error(e.message || "Failed to create the default template");
+    } finally {
+      setCreatingDefault(false);
+    }
+  };
+
+  /** Open the template editor with the template's current HTML/CSS. */
+  const openEditor = (t: TemplateFull) => {
+    setActive(t);
+    const demoHtml = `
+  <div class="rc">
+    <div class="rc-header">
+      <div class="rc-logo">
+        <img src="{{school.logoUrl}}" alt="{{school.name}} logo" />
+      </div>
+      <div class="rc-school">
+        <h1>{{school.name}}</h1>
+        <p class="rc-motto"><b>Motto:</b> PERFECTION AND EXCELLENCE</p>
+        <p>SABUWAR TAKUR, DUTSE, JIGAWA STATE</p>
+        <h2>{{term.name}} Report</h2>
+      </div>
+      <div class="rc-photo"><span>◯</span></div>
+    </div>
+    <div class="rc-stats">
+      <div class="rc-stats-main">
+        <div><b>Name:</b> <span>{{student.name}}</span></div>
+        <div><b>Admission No:</b> <span>{{student.admissionNumber}}</span></div>
+        <div><b>Class:</b> <span>{{student.className}} {{student.armName}}</span></div>
+        <div><b>No. in Class:</b> <span>{{results.studentCount}}</span></div>
+      </div>
+      <div class="rc-stats-main">
+        <div><b>Term:</b> <span>{{term.name}}</span></div>
+        <div><b>Session:</b> <span>{{session.year}}</span></div>
+        <div><b>Highest Ave. in Class:</b> <span>18</span></div>
+        <div><b>Lowest Ave. in Class:</b> <span>7</span></div>
+      </div>
+      <div class="rc-stats-result">
+        <div><b>Final Grade:</b> <span>{{results.overallGrade}}</span></div>
+        <div><b>Final Average:</b> <span>{{results.average}}</span></div>
+        <div><b>Total Scores:</b> <span>{{results.totalScore}}</span></div>
+        <div><b>Class Average:</b> <span>13.52</span></div>
+      </div>
+    </div>
+    <div class="rc-attendance">
+      <b>ATTENDANCE:</b>
+      <span>Day(s) Present: <b>{{attendance.present}}</b></span>
+      <span>Day(s) Absent: <b>{{attendance.absent}}</b></span>
+    </div>
+    <table class="rc-table">
+      <thead><tr>
+        <th>Subjects</th><th>CA 1<br>(10)</th><th>CA 2<br>(10)</th><th>CA 3<br>(10)</th><th>EXAM<br>(70)</th>
+        <th>Total<br>Grade</th><th>Grade</th><th>POS</th><th>Out<br>of<br>Class</th><th>Low. in<br>Class</th><th>High. in<br>Class</th><th>Remark</th>
+      </tr></thead>
+      <tbody data-dynamic-rows="results.rows">
+        <tr><td>{{row.subject}}</td><td>{{row.ca1}}</td><td>{{row.ca2}}</td><td>{{row.ca3}}</td><td>{{row.exam}}</td><td>{{row.total}}</td><td>{{row.grade}}</td><td>{{row.position}}</td><td>{{results.studentCount}}</td><td>7</td><td>18</td><td>{{row.remark}}</td></tr>
+      </tbody>
+    </table>
+    <div class="rc-grade"><b>GRADE DETAILS:</b> A1 = 75-100, B2 = 70-74, B3 = 65-69, C4 = 60-64, C5 = 55-59, C6 = 50-54, D7 = 45-49, E8 = 40-44, F9 = 0-40 <b>No. of Subjects:</b> {{results.subjectCount}}</div>
+    <div class="rc-traits">
+      <table><thead><tr><th>Affective Traits</th><th>Rating</th></tr></thead><tbody>
+        <tr><td>Punctuality</td><td>Rating not set</td></tr><tr><td>Attendance</td><td>Rating not set</td></tr><tr><td>Reliability</td><td>Rating not set</td></tr><tr><td>Neatness</td><td>Rating not set</td></tr><tr><td>Politeness</td><td>Rating not set</td></tr><tr><td>Honesty</td><td>Rating not set</td></tr>
+      </tbody></table>
+      <table><thead><tr><th>Psychomotor</th><th>Rating</th></tr></thead><tbody>
+        <tr><td>Handwriting</td><td>Rating not set</td></tr><tr><td>Games</td><td>Rating not set</td></tr><tr><td>Sports</td><td>Rating not set</td></tr><tr><td>Drawing & Painting</td><td>Rating not set</td></tr><tr><td>Crafts</td><td>Rating not set</td></tr><tr><td>Musical Skills</td><td>Rating not set</td></tr>
+      </tbody></table>
+      <div class="rc-scale"><h3>SCALE</h3><p><b>A</b> - Excellent Degree of Observable Trait</p><p><b>B</b> - Good Level of Observable Trait</p><p><b>C</b> - Fair but Acceptable Level of Observable Trait</p><p><b>D</b> - Poor Level of Observable Trait</p><p><b>E</b> - No Observable Trait</p></div>
+    </div>
+    <div class="rc-remark"><b>Form Teacher:</b> {{remarks.teacher}}</div>
+    <div class="rc-remark"><b>Form Teacher's Remarks:</b> You can do better than this, don't panic.</div>
+    <div class="rc-remark"><b>Principal:</b> GODSWILL UCHE CHIRA<br><b>Principal's Remarks:</b> Your Performance needs improvement, Sit Up!</div>
+    <div class="rc-signature"><b>Principal's Signature:</b><span>✍</span></div>
+    <div class="rc-resumption"><b>Next Term Begins:</b> {{term.nextTermBegins}}</div>
+  </div>`;
+    const demoCss = `
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #fff; }
+  .rc { width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 12px; }
+  .rc-header { height: 118px; display: grid; grid-template-columns: 150px 1fr 90px; align-items: center; border: 1px solid #d1d5db; border-bottom: 0; }
+  .rc-logo { height: 100%; display: grid; place-items: center; }
+  .rc-logo img { max-width: 100px; max-height: 100px; object-fit: contain; }
+  .rc-logo img[src=""] { display: none; }
+  .rc-school { text-align: center; line-height: 1.15; }.rc-school h1 { margin: 0; color: #00a8dc; font-size: 25px; }.rc-school p { margin: 3px 0; font-size: 10px; }.rc-school h2 { margin: 7px 0 0; color: #ec407a; font-size: 17px; }
+  .rc-photo { width: 52px; height: 62px; justify-self: end; margin-right: 18px; border: 1px solid #e5e7eb; display: grid; place-items: center; color: #9ca3af; font-size: 38px; }
+  .rc-stats { display: grid; grid-template-columns: 1.35fr 1.35fr 1fr; border: 1px solid #d1d5db; min-height: 118px; }
+  .rc-stats-main,.rc-stats-result { display: grid; align-content: center; gap: 6px; padding: 8px 12px; }.rc-stats-main div,.rc-stats-result div { display: flex; gap: 5px; }.rc-stats-main span,.rc-stats-result span { color: #4b5563; }
+  .rc-attendance { height: 48px; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; border: 1px solid #d1d5db; border-top: 0; padding: 0 12px; }.rc-attendance span { justify-self: end; }
+  table.rc-table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-top: 10px; }
+  .rc-table th,.rc-table td { border: 1px solid #d1d5db; text-align: center; height: 25px; padding: 3px 4px; }.rc-table th { color: #111827; background: #f8fafc; }.rc-table td:first-child,.rc-table th:first-child { text-align: left; }
+  .rc-grade { border: 1px solid #d1d5db; border-top: 0; min-height: 42px; display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; font-size: 9.5px; }
+  .rc-traits { height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; }
+  .rc-traits table { width: 100%; border-collapse: collapse; font-size: 8.5px; }.rc-traits th { background: #04a9df; color: #111827; }.rc-traits th,.rc-traits td { border: 1px solid #d1d5db; height: 21px; padding: 2px 5px; }.rc-traits td:last-child { text-align: center; }
+  .rc-scale h3 { margin: 0 0 4px; background: #03a9df; text-align: center; font-size: 12px; height: 24px; line-height: 24px; }.rc-scale p { margin: 4px 0; font-size: 9.5px; line-height: 1.25; }
+  .rc-remark,.rc-signature,.rc-resumption { border: 1px solid #d1d5db; border-bottom: 0; min-height: 47px; display: flex; align-items: center; gap: 7px; padding: 7px 12px; }.rc-remark:last-of-type { border-bottom: 1px solid #d1d5db; }
+  .rc-signature { min-height: 58px; }.rc-signature span { margin-left: 170px; color: #a7a7a7; font-size: 38px; }.rc-resumption { min-height: 42px; border-top: 0; border-bottom: 1px solid #d1d5db; }`;
+    let html = t.htmlTemplate?.trim() ? t.htmlTemplate : demoHtml;
+    let css = t.cssTemplate?.trim() ? t.cssTemplate : demoCss;
+    setEditorHtml(html);
+    setEditorCss(css);
+    setEditorPreview("");
+    setEditorDirty(false);
+    setEditorHistory([{ html, css }]);
+    setEditorHistoryIndex(0);
+    setEditorTab("elements");
+    setEditorPreviewMode(false);
+    setSelectedSectionIndex(null);
+    setSelectedSectionIndices([]);
+    selectedSectionIndicesRef.current = [];
+    try {
+      const page = JSON.parse(t.pageConfigurations || "{}");
+      setPageOrientation(page.orientation === "landscape" ? "landscape" : "portrait");
+    } catch {
+      setPageOrientation("portrait");
+    }
+    const key = `smartedufy-report-draft:${t.id}`;
+    try {
+      const draft = localStorage.getItem(key);
+      if (draft) {
+        const parsed = JSON.parse(draft);
+        if (
+          parsed.templateId === t.id &&
+          parsed.templateVersion === t.version &&
+          typeof parsed.html === "string" &&
+          typeof parsed.css === "string"
+        ) {
+          html = parsed.html;
+          css = parsed.css;
+          setEditorHtml(html);
+          setEditorCss(css);
+          setEditorDirty(true);
+          toast("Restored an unsaved local draft", { icon: "↻" });
+        } else {
+          toast("An older local draft was not loaded; opening the saved template.", {
+            icon: "↻",
+          });
+        }
+      }
+    } catch {
+      // Ignore invalid or unavailable local drafts.
+    }
+    setEditorHistory([{ html, css }]);
+    setEditorHistoryIndex(0);
+    runEditorPreview(html, css);
+    setView("editor");
+  };
+
+  const loadAndOpenEditor = async (template: TemplateSummary) => {
+    try {
+      const response = await api.get(`/report-templates/${template.id}`);
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.error || "Failed to load template for editing");
+      }
+      const fullTemplate: TemplateFull = await response.json();
+      if (fullTemplate.id !== template.id) {
+        throw new Error("The requested template did not match the loaded template");
+      }
+      openEditor(fullTemplate);
+    } catch (error: any) {
+      toast.error(error.message || "Failed to load template for editing");
+    }
+  };
+
+  useEffect(() => {
+    if (view !== "editor" || !active) return;
+    const timer = window.setTimeout(() => {
+      localStorage.setItem(
+        `smartedufy-report-draft:${active.id}`,
+        JSON.stringify({
+          templateId: active.id,
+          templateVersion: active.version,
+          html: editorHtml,
+          css: editorCss,
+        }),
+      );
+      setEditorDirty(false);
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [editorHtml, editorCss, active, view]);
+
+  /** Live client-side preview of the editor content (sample data bound). */
+  const runEditorPreview = useCallback((htmlOverride?: string, cssOverride?: string) => {
+    const sourceHtml = htmlOverride ?? editorHtml;
+    const sourceCss = cssOverride ?? editorCss;
+    const sourceDocument = new DOMParser().parseFromString(sourceHtml, "text/html");
+    const sourceRoot = sourceDocument.querySelector(".rc") || sourceDocument.body;
+    Array.from(sourceRoot.children).forEach((section, index) => {
+      section.setAttribute("data-editor-section-id", String(index));
+    });
+    const interactiveHtml = sourceDocument.body.innerHTML;
+    const sample: Record<string, any> = {
+      school: { name: schoolBranding.name || "Your School", logoUrl: schoolBranding.logoUrl, address: "SABUWAR TAKUR, DUTSE, JIGAWA STATE", phone: "", email: "" },
+      student: { name: "HASSAN HAMZA ALIU", admissionNumber: "GLS/0146", photoUrl: "", gender: "Male", className: "JSS 2", armName: "Transformers" },
+      session: { year: "2026-2027" },
+      term: { name: "First Term", nextTermBegins: "2026-12-27" },
+      attendance: { present: 0, absent: 0, total: 0, percentage: "0%" },
+      results: {
+        rows: [
+          { subject: "BIOLOGY", ca: "15", ca1: "7", ca2: "8", ca3: "10", exam: "0", total: "15", grade: "F9", position: "9th", remark: "FAIL" },
+        ],
+        subjectCount: 1, totalScore: "15", average: "15", overallGrade: "F9", position: "9th", studentCount: "25",
+      },
+      remarks: { teacher: "A hardworking and diligent student. Keep it up.", principal: "An excellent result. Promoted to the next class." },
+      generated: { date: new Date().toLocaleDateString("en-GB") },
+    };
+    const bindSimple = (html: string, data: any) =>
+      html.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m: string, k: string) => {
+        const parts = k.split(".");
+        let cur: any = data;
+        for (const p of parts) cur = cur?.[p];
+        return cur === undefined || cur === null ? "" : String(cur);
+      });
+    // bind everything except row.* / results.rows
+    const bound = bindSimple(interactiveHtml, { ...sample, results: { ...sample.results, rows: undefined } })
+      .replace(/\{\{\s*row\.(\w+)\s*\}\}/g, (token) => token); // keep row tokens
+    const tbodyRe = /<tbody[^>]*data-dynamic-rows=["']?results\.rows["']?[^>]*>([\s\S]*?)<\/tbody>/i;
+    const mm = bound.match(tbodyRe);
+    let finalHtml = bound;
+    if (mm) {
+      const trMatch = mm[1].match(/<tr[\s\S]*?<\/tr>/i);
+      const proto = trMatch ? trMatch[0] : "";
+      const cloned = sample.results.rows
+        .map((r: any) => proto.replace(/\{\{\s*row\.(\w+)\s*\}\}/g, (_x: string, fd: string) => String(r[fd] ?? "")))
+        .join("");
+      finalHtml = bound.replace(tbodyRe, `<tbody>${cloned}</tbody>`);
+    }
+    setEditorPreview(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>${sourceCss}\n[data-editor-section-id] { cursor: pointer; }\n[data-editor-section-id]:hover { outline: 2px solid #60a5fa; outline-offset: -2px; }\n</style></head><body>${finalHtml}</body></html>`);
+  }, [editorHtml, editorCss, schoolBranding]);
+
+  useEffect(() => {
+    if (view === "editor" && editorHtml) runEditorPreview(editorHtml, editorCss);
+  }, [runEditorPreview, view, editorHtml, editorCss]);
+
+  useEffect(() => {
+    if (selectedSectionIndex === null) {
+      setSelectedSectionContent("");
+      setSelectedSectionName("");
+      return;
+    }
+    const doc = new DOMParser().parseFromString(editorHtml, "text/html");
+    const root = doc.querySelector(".rc") || doc.body;
+    const section = root.children.item(selectedSectionIndex);
+    if (!section) {
+      setSelectedSectionIndex(null);
+      return;
+    }
+    setSelectedSectionContent(section.innerHTML);
+    setSelectedSectionName(
+      section.getAttribute("data-editor-label") ||
+      section.className?.toString().replace(/^rc-/, "").replace(/[-_]/g, " ") ||
+      section.tagName.toLowerCase(),
+    );
+  }, [editorHtml, selectedSectionIndex]);
+
+  const highlightSelectedSections = useCallback((doc: Document) => {
+    doc.querySelectorAll("[data-editor-section-id]").forEach((section) => {
+      const selected = selectedSectionIndices.includes(
+        Number(section.getAttribute("data-editor-section-id")),
+      );
+      (section as HTMLElement).style.outline = selected ? "2px solid #2563eb" : "";
+      (section as HTMLElement).style.outlineOffset = selected ? "-2px" : "";
+    });
+  }, [selectedSectionIndices]);
+
+  useEffect(() => {
+    const doc = editorIframeRef.current?.contentDocument;
+    if (!doc) return;
+    highlightSelectedSections(doc);
+  }, [highlightSelectedSections, selectedSectionIndex, editorPreview]);
+
+  const applySelectedSection = () => {
+    if (selectedSectionIndex === null) return;
+    const doc = new DOMParser().parseFromString(editorHtml, "text/html");
+    const root = doc.querySelector(".rc") || doc.body;
+    const section = root.children.item(selectedSectionIndex);
+    if (!section) return;
+    section.innerHTML = selectedSectionContent;
+    updateEditorHtml(doc.body.innerHTML);
+    toast.success("Section updated");
+  };
+
+  const deleteSelectedSection = () => {
+    if (selectedSectionIndex === null) return;
+    const doc = new DOMParser().parseFromString(editorHtml, "text/html");
+    const root = doc.querySelector(".rc") || doc.body;
+    const indexes = [...new Set(selectedSectionIndices.length ? selectedSectionIndices : [selectedSectionIndex])].sort((a, b) => b - a);
+    indexes.forEach((index) => root.children.item(index)?.remove());
+    updateEditorHtml(doc.body.innerHTML);
+    setSelectedSectionIndex(null);
+    setSelectedSectionIndices([]);
+    toast.success("Section deleted");
+  };
+
+  const groupSelectedSections = () => {
+    if (selectedSectionIndices.length < 2) return;
+    const doc = new DOMParser().parseFromString(editorHtml, "text/html");
+    const root = doc.querySelector(".rc") || doc.body;
+    const indexes = [...new Set(selectedSectionIndices)].sort((a, b) => a - b);
+    const selected = indexes.map((index) => root.children.item(index)).filter((node): node is Element => Boolean(node));
+    if (selected.length < 2) return;
+    const firstIndex = indexes[0];
+    const group = doc.createElement("div");
+    group.className = "report-section-group";
+    group.setAttribute("data-editor-label", `Group (${selected.length} sections)`);
+    selected.forEach((section) => group.appendChild(section));
+    root.insertBefore(group, root.children.item(firstIndex) || null);
+    updateEditorHtml(doc.body.innerHTML);
+    setSelectedSectionIndex(firstIndex);
+    setSelectedSectionIndices([firstIndex]);
+    toast.success(`${selected.length} sections grouped`);
+  };
+
+  const ungroupSelectedSection = () => {
+    if (selectedSectionIndex === null) return;
+    const doc = new DOMParser().parseFromString(editorHtml, "text/html");
+    const root = doc.querySelector(".rc") || doc.body;
+    const group = root.children.item(selectedSectionIndex);
+    if (!group?.classList.contains("report-section-group")) return;
+    const fragment = doc.createDocumentFragment();
+    Array.from(group.children).forEach((child) => fragment.appendChild(child));
+    root.insertBefore(fragment, group);
+    group.remove();
+    updateEditorHtml(doc.body.innerHTML);
+    setSelectedSectionIndex(null);
+    setSelectedSectionIndices([]);
+    toast.success("Sections ungrouped");
+  };
+
+  const pushEditorSnapshot = (html: string, css: string) => {
+    setEditorDirty(true);
+    const next = [...editorHistory.slice(0, editorHistoryIndex + 1), { html, css }].slice(-50);
+    setEditorHistory(next);
+    setEditorHistoryIndex(next.length - 1);
+  };
+
+  const updateEditorHtml = (html: string) => {
+    pushEditorSnapshot(html, editorCss);
+    setEditorHtml(html);
+    runEditorPreview(html, editorCss);
+  };
+
+  const updateEditorCss = (css: string) => {
+    pushEditorSnapshot(editorHtml, css);
+    setEditorCss(css);
+    runEditorPreview(editorHtml, css);
+  };
+
+  const undoEditor = () => {
+    if (editorHistoryIndex <= 0) return;
+    const nextIndex = editorHistoryIndex - 1;
+    const snapshot = editorHistory[nextIndex];
+    setEditorHistoryIndex(nextIndex);
+    setEditorHtml(snapshot.html);
+    setEditorCss(snapshot.css);
+    setEditorDirty(true);
+    setSelectedSectionIndex(null);
+    setSelectedSectionIndices([]);
+    runEditorPreview(snapshot.html, snapshot.css);
+  };
+
+  const redoEditor = () => {
+    if (editorHistoryIndex >= editorHistory.length - 1) return;
+    const nextIndex = editorHistoryIndex + 1;
+    const snapshot = editorHistory[nextIndex];
+    setEditorHistoryIndex(nextIndex);
+    setEditorHtml(snapshot.html);
+    setEditorCss(snapshot.css);
+    setEditorDirty(true);
+    setSelectedSectionIndex(null);
+    setSelectedSectionIndices([]);
+    runEditorPreview(snapshot.html, snapshot.css);
+  };
+
+  const applyTheme = (
+    nextPrimary = primaryColor,
+    nextSecondary = secondaryColor,
+    nextHeading = headingFont,
+    nextBody = bodyFont,
+  ) => {
+    setPrimaryColor(nextPrimary);
+    setSecondaryColor(nextSecondary);
+    setHeadingFont(nextHeading);
+    setBodyFont(nextBody);
+    const themeCss = `.rc { font-family: "${nextBody}", sans-serif; }\n.rc-school-name, .rc-title { font-family: "${nextHeading}", sans-serif; }\n.rc-header { border-bottom-color: ${nextPrimary}; }\n.rc-school-name, .rc-summary b { color: ${nextPrimary}; }\n.rc-table th { background: ${nextSecondary}; color: ${nextPrimary}; }\n`;
+    const cleaned = editorCss.replace(
+      /\n?\/\* smartedufy-theme-start \*\/[\s\S]*\/\* smartedufy-theme-end \*\//,
+      "",
+    );
+    updateEditorCss(`${cleaned}\n/* smartedufy-theme-start */\n${themeCss}/* smartedufy-theme-end */`);
+  };
+
+  const applyLayoutPreset = (preset: "golden" | "modern" | "classic" | "compact" | "colorful") => {
+    const presets: Record<string, string> = {
+      golden: `.rc { width: 794px; min-height: 1123px; padding: 22px 26px 18px; }.rc-school h1 { color: #00a8dc; }.rc-traits th,.rc-scale h3 { background: #03a9df; }`,
+      modern: `.rc { max-width: 760px; margin: 0 auto; }\n.rc-header { border-bottom: 2px solid ${primaryColor}; }\n.rc-table th { background: ${secondaryColor}; }`,
+      classic: `.rc { max-width: 700px; margin: 0 auto; border: 1px solid #94a3b8; padding: 28px; }\n.rc-header { border-bottom: 3px double ${primaryColor}; }\n.rc-title { border-top: 1px solid #94a3b8; border-bottom: 1px solid #94a3b8; padding: 8px; }`,
+      compact: `.rc-info { gap: 4px 12px; margin-bottom: 8px; }\n.rc-summary { margin: 8px 0; }\n.rc-table th, .rc-table td { padding: 4px 6px; }`,
+      colorful: `.rc-title { background: ${primaryColor}; color: white; padding: 10px; border-radius: 8px; }\n.rc-summary div { background: ${secondaryColor}; border: 0; }`,
+    };
+    const cleaned = editorCss.replace(
+      /\n?\/\* smartedufy-layout-start \*\/[\s\S]*\/\* smartedufy-layout-end \*\//,
+      "",
+    );
+    updateEditorCss(`${cleaned}\n/* smartedufy-layout-start */\n${presets[preset]}\n/* smartedufy-layout-end */`);
+  };
+
+  const insertElement = (label: string) => {
+    const elements: Record<string, string> = {
+      "School header": `<div class="rc-header"><div><h1 class="rc-school-name">{{school.name}}</h1><p class="rc-school-meta">{{school.address}} · {{school.phone}} · {{school.email}}</p></div></div>`,
+      "Student information": `<div class="rc-info"><div><b>Student:</b> {{student.name}}</div><div><b>Admission No:</b> {{student.admissionNumber}}</div><div><b>Class:</b> {{student.className}} {{student.armName}}</div><div><b>Gender:</b> {{student.gender}}</div></div>`,
+      "Academic table": `<table class="rc-table"><thead><tr><th>Subject</th><th>CA</th><th>Exam</th><th>Total</th><th>Grade</th><th>Remark</th></tr></thead><tbody data-dynamic-rows="results.rows"><tr><td>{{row.subject}}</td><td>{{row.ca}}</td><td>{{row.exam}}</td><td>{{row.total}}</td><td>{{row.grade}}</td><td>{{row.remark}}</td></tr></tbody></table>`,
+      "Performance summary": `<div class="rc-summary"><div>Subjects Offered<b>{{results.subjectCount}}</b></div><div>Total Score<b>{{results.totalScore}}</b></div><div>Average<b>{{results.average}}</b></div><div>Overall Grade<b>{{results.overallGrade}}</b></div></div>`,
+      "Teacher remarks": `<div class="rc-remarks"><div><b>Teacher's Remark:</b> {{remarks.teacher}}</div><div><b>Principal's Remark:</b> {{remarks.principal}}</div></div>`,
+      "Attendance": `<div class="rc-info"><div><b>Days Present:</b> {{attendance.present}}</div><div><b>Days Absent:</b> {{attendance.absent}}</div><div><b>Attendance:</b> {{attendance.percentage}}</div></div>`,
+      "Divider": `<hr />`,
+      "Custom text": `<p contenteditable="true">Enter custom text</p>`,
+    };
+    const snippet = elements[label] || elements["Custom text"];
+    const doc = new DOMParser().parseFromString(editorHtml, "text/html");
+    const root = doc.querySelector(".rc") || doc.body;
+    const inserted = new DOMParser().parseFromString(snippet, "text/html");
+    const section = inserted.body.firstElementChild;
+    if (!section) {
+      toast.error("Could not add this element");
+      return;
+    }
+    section.setAttribute("data-editor-label", label);
+    root.appendChild(section);
+    updateEditorHtml(doc.body.innerHTML);
+    const insertedIndex = Array.from(root.children).indexOf(section);
+    setSelectedSectionIndex(insertedIndex);
+    setSelectedSectionIndices([insertedIndex]);
+    toast.success(`${label} added to the report card`);
+  };
+
+  /** Persist editor edits (sanitised + version-bumped on the backend). */
+  const doSaveEditor = async () => {
+    if (!active) return;
+    setEditorBusy(true);
+    try {
+      const res = await api.put(`/report-templates/${active.id}/editor`, {
+        htmlTemplate: editorHtml,
+        cssTemplate: editorCss,
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error((data as any)?.error || "Save failed");
+      }
+      const saved: TemplateFull = await res.json();
+      setActive(saved);
+      setEditorDirty(false);
+      localStorage.removeItem(`smartedufy-report-draft:${active.id}`);
+      toast.success("Template saved. A new version was created");
+      loadTemplates();
+    } catch (e: any) {
+      toast.error(e.message || "Save failed");
+    } finally {
+      setEditorBusy(false);
+    }
+  };
   // ------------------------------------------------------------ render helpers
 
   const card = "rounded-2xl border shadow-sm";
@@ -538,6 +1109,27 @@ export default function ReportDesigner() {
         <span className={`text-sm font-semibold text-blue-500`}>Start →</span>
       </button>
 
+      {/* default template CTA */}
+      <button
+        onClick={doCreateDefault}
+        disabled={creatingDefault}
+        className={`w-full flex items-center gap-4 p-5 ${card} ${cardCls} text-left hover:shadow-md transition-all`}
+      >
+        <span className="p-3 rounded-2xl bg-gradient-to-br from-blue-600 to-cyan-500 shadow-md">
+          <DocumentTextIcon className="h-6 w-6 text-white" />
+        </span>
+        <span className="flex-1">
+          <span className="block font-bold">Use the built-in default template</span>
+          <span className={`text-sm ${muted}`}>
+            One click gets you a polished, pre-filled report card with your
+            school's name, logo and details. Fully editable afterwards.
+          </span>
+        </span>
+        <span className={`text-sm font-semibold text-cyan-600 dark:text-cyan-400`}>
+          {creatingDefault ? "Creating..." : "Create / Open"}
+        </span>
+      </button>
+
       {/* list */}
       {loading ? (
         <div className="flex justify-center py-12">
@@ -575,6 +1167,11 @@ export default function ReportDesigner() {
                     {st.label}
                   </span>
                 </div>
+                {t.isDefault && (
+                  <span className="w-fit rounded-full bg-emerald-100 px-2 py-1 text-[11px] font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                    SmartEdufy default
+                  </span>
+                )}
                 {t.description && (
                   <p className={`text-xs line-clamp-2 ${muted}`}>
                     {t.description}
@@ -608,6 +1205,21 @@ export default function ReportDesigner() {
                       ? "Generate"
                       : "View"}
                   </button>
+                  <button
+                    onClick={() => loadAndOpenEditor(t)}
+                    className={`${btnGhost} !py-1.5 !px-3`}
+                  >
+                    Edit
+                  </button>
+                  {t.status === "APPROVED" && !t.isDefault && (
+                    <button
+                      onClick={() => doSetDefault(t)}
+                      disabled={busy === `default:${t.id}`}
+                      className={`${btnGhost} !py-1.5 !px-3`}
+                    >
+                      {busy === `default:${t.id}` ? "Setting…" : "Set as default"}
+                    </button>
+                  )}
                   {t.status === "APPROVED" && (
                     <button
                       onClick={async () => {
@@ -824,6 +1436,256 @@ export default function ReportDesigner() {
     </div>
   );
 
+  // =========================== EDITOR ===========================
+  const renderEditor = () => {
+    const elementItems = [
+      "School header", "Student information", "Academic session", "Term",
+      "Academic table", "Performance summary", "Attendance", "Teacher remarks",
+      "Custom text", "Divider",
+    ];
+    const tabs: { id: "elements" | "layouts" | "design" | "layers"; label: string }[] = [
+      { id: "elements", label: "Elements" },
+      { id: "layouts", label: "Layouts" },
+      { id: "design", label: "Design" },
+      { id: "layers", label: "Layers" },
+    ];
+
+    return (
+      <div className="-mx-4 sm:-mx-6 lg:-mx-8 h-screen min-h-[620px] overflow-hidden">
+        <div className="h-16 px-4 flex items-center gap-3 border-b border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950">
+          <button onClick={() => setView("dashboard")} className="p-2 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800" aria-label="Back to templates">
+            <ChevronLeftIcon className="h-5 w-5" />
+          </button>
+          <div className="min-w-0 flex-1">
+            <input
+              value={active?.name || ""}
+              onChange={(e) => setActive((current) => current ? { ...current, name: e.target.value } : current)}
+              onBlur={async () => {
+                if (!active) return;
+                await api.put(`/report-templates/${active.id}`, { name: active.name });
+              }}
+              className="w-full max-w-xs bg-transparent font-semibold outline-none"
+              aria-label="Template name"
+            />
+            <p className={`text-[11px] ${editorDirty ? "text-amber-500" : "text-emerald-500"}`}>
+              {editorBusy ? "Saving..." : editorDirty ? "Unsaved local changes" : "Saved locally"}
+            </p>
+          </div>
+          <div className="hidden md:flex items-center gap-1 rounded-lg border border-gray-200 dark:border-gray-800 p-1">
+            <button onClick={undoEditor} disabled={editorHistoryIndex <= 0} className="px-2 py-1.5 text-xs disabled:opacity-30">Undo</button>
+            <button onClick={redoEditor} disabled={editorHistoryIndex >= editorHistory.length - 1} className="px-2 py-1.5 text-xs disabled:opacity-30">Redo</button>
+          </div>
+          <button onClick={() => {
+            runEditorPreview();
+            setEditorPreviewMode(true);
+          }} className="inline-flex items-center gap-2 px-3 py-2 rounded-lg text-sm hover:bg-gray-100 dark:hover:bg-gray-800">
+            <EyeIcon className="h-4 w-4" /><span className="hidden sm:inline">Preview</span>
+          </button>
+          <button onClick={doSaveEditor} disabled={editorBusy} className={btnPrimary}>{editorBusy ? "Saving…" : "Save"}</button>
+        </div>
+
+        <div className="h-[calc(100%-64px)] grid grid-cols-[220px_minmax(0,1fr)_250px] xl:grid-cols-[260px_minmax(0,1fr)_280px]">
+          <aside className="border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 overflow-hidden">
+            <div className="grid grid-cols-4 border-b border-gray-200 dark:border-gray-800">
+              {tabs.map((tab) => (
+                <button key={tab.id} onClick={() => setEditorTab(tab.id)} className={`py-3 text-[10px] xl:text-xs font-semibold border-b-2 ${editorTab === tab.id ? "border-blue-600 text-blue-600" : "border-transparent text-gray-500"}`}>
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            <div className="p-3 h-[calc(100%-49px)] overflow-y-auto">
+              {editorTab === "elements" && (
+                <div className="grid grid-cols-2 gap-2">
+                  {elementItems.map((item) => (
+                    <button key={item} onClick={() => insertElement(item)} className="aspect-[5/4] rounded-lg border border-gray-200 dark:border-gray-800 p-2 text-left hover:border-blue-400 hover:bg-blue-50/50 dark:hover:bg-blue-900/10 transition-colors">
+                      <span className="block h-8 w-full mb-2 rounded-md border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 p-1">
+                        {item.includes("table") ? (
+                          <span className="grid grid-cols-4 gap-0.5 h-full">{[0,1,2,3].map((n) => <span key={n} className="border border-gray-200 dark:border-gray-700" />)}</span>
+                        ) : item.includes("remarks") ? (
+                          <span className="grid grid-cols-2 gap-1 h-full"><span className="border border-gray-200 dark:border-gray-700" /><span className="border border-gray-200 dark:border-gray-700" /></span>
+                        ) : (
+                          <span className="block h-1.5 w-3/4 mt-1 mx-auto rounded bg-gray-300 dark:bg-gray-600" />
+                        )}
+                      </span>
+                      <span className="text-[11px] font-medium leading-tight">{item}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {editorTab === "layouts" && (
+                <div className="space-y-3">
+                  {([["golden", "Golden Light reference"], ["modern", "Modern minimalist"], ["classic", "Classic academic"], ["compact", "Compact one-page"], ["colorful", "Colorful primary"]] as const).map(([key, label]) => (
+                    <button key={key} onClick={() => applyLayoutPreset(key)} className="w-full p-2 rounded-lg border border-gray-200 dark:border-gray-800 text-left hover:border-blue-400">
+                      <div className={`h-28 mb-2 rounded border overflow-hidden p-3 ${key === "classic" ? "border-gray-400 bg-white" : key === "colorful" ? "border-blue-200 bg-blue-50" : "border-gray-200 bg-white"}`}>
+                        <div className={`h-4 mb-2 ${key === "classic" ? "border-y border-gray-400" : key === "colorful" ? "rounded bg-blue-600" : "border-b-2 border-blue-600"}`} />
+                        <div className="grid grid-cols-2 gap-1 mb-2">
+                          <div className="h-2 rounded bg-gray-200" /><div className="h-2 rounded bg-gray-200" />
+                          <div className="h-2 rounded bg-gray-100" /><div className="h-2 rounded bg-gray-100" />
+                        </div>
+                        <div className="grid grid-cols-6 gap-px border border-gray-300">
+                          {[0,1,2,3,4,5,6,7,8,9,10,11].map((n) => <div key={n} className={`h-3 ${n < 6 ? "bg-blue-100" : "bg-white"}`} />)}
+                        </div>
+                        <div className="grid grid-cols-4 gap-1 mt-2">
+                          {[0,1,2,3].map((n) => <div key={n} className={`h-5 rounded ${key === "colorful" ? "bg-blue-100" : "border border-gray-200"}`} />)}
+                        </div>
+                      </div>
+                      <span className="text-xs font-semibold">{label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {editorTab === "design" && (
+                <div className="space-y-4">
+                  <label className="block text-xs font-semibold">Primary color<input type="color" value={primaryColor} onChange={(e) => applyTheme(e.target.value, secondaryColor, headingFont, bodyFont)} className="mt-2 w-full h-9 rounded border-0" /></label>
+                  <label className="block text-xs font-semibold">Secondary color<input type="color" value={secondaryColor} onChange={(e) => applyTheme(primaryColor, e.target.value, headingFont, bodyFont)} className="mt-2 w-full h-9 rounded border-0" /></label>
+                  <label className="block text-xs font-semibold">Heading font<select value={headingFont} onChange={(e) => applyTheme(primaryColor, secondaryColor, e.target.value, bodyFont)} className="mt-2 w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-transparent px-2 py-2 text-xs"><option>Segoe UI</option><option>Georgia</option><option>Arial</option><option>Verdana</option></select></label>
+                  <label className="block text-xs font-semibold">Body font<select value={bodyFont} onChange={(e) => applyTheme(primaryColor, secondaryColor, headingFont, e.target.value)} className="mt-2 w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-transparent px-2 py-2 text-xs"><option>Segoe UI</option><option>Georgia</option><option>Arial</option><option>Verdana</option></select></label>
+                </div>
+              )}
+              {editorTab === "layers" && (
+                <div className="space-y-1">
+                  {["Report header", "Student information", "Academic session", "Academic results table", "Performance summary", "Remarks", "Footer"].map((layer, index) => (
+                    <button key={layer} onClick={() => setEditorTab("elements")} className="w-full flex items-center gap-2 rounded-lg px-2 py-2 text-xs hover:bg-gray-100 dark:hover:bg-gray-800"><span className="text-gray-400">{index + 1}</span><span className="flex-1 text-left">{layer}</span></button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </aside>
+
+          <main className="relative overflow-auto bg-[#eef1f5] dark:bg-[#111827]">
+            <div className="sticky top-0 z-20 h-11 flex items-center justify-center gap-2 border-b border-gray-200/80 dark:border-gray-800 bg-white/90 dark:bg-gray-950/90 backdrop-blur">
+              <button onClick={() => setEditorZoom((z) => Math.max(40, z - 10))} className="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-800" aria-label="Zoom out"><MinusIcon className="h-4 w-4" /></button>
+              <span className="w-12 text-center text-xs font-semibold">{editorZoom}%</span>
+              <button onClick={() => setEditorZoom((z) => Math.min(150, z + 10))} className="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-800" aria-label="Zoom in"><PlusIcon className="h-4 w-4" /></button>
+              <button onClick={() => setEditorZoom(72)} className="ml-2 text-xs text-gray-500 hover:text-blue-600">Fit</button>
+              <button onClick={() => setPageOrientation((o) => o === "portrait" ? "landscape" : "portrait")} className="ml-3 text-xs text-gray-500 hover:text-blue-600">{pageOrientation === "portrait" ? "A4 Portrait" : "A4 Landscape"}</button>
+            </div>
+            <div className="min-h-[calc(100%-44px)] flex justify-center py-8 px-6">
+              <div className={`relative bg-white shadow-[0_12px_40px_rgba(15,23,42,.16)] overflow-hidden ${pageOrientation === "portrait" ? "w-[794px] h-[1123px]" : "w-[1123px] h-[794px]"}`} style={{ transform: `scale(${editorZoom / 72})`, transformOrigin: "top center" }}>
+                {editorHtml || editorCss ? (
+                  <iframe
+                    ref={editorIframeRef}
+                    title="Report card canvas"
+                    srcDoc={editorPreview || `<!DOCTYPE html><html><head><meta charset="utf-8"><style>${editorCss}</style></head><body>${editorHtml}</body></html>`}
+                    sandbox="allow-same-origin"
+                    onLoad={(event) => {
+                      const doc = event.currentTarget.contentDocument;
+                      if (!doc) return;
+                      doc.addEventListener("click", (clickEvent) => {
+                        const target = clickEvent.target as HTMLElement | null;
+                        const section = target?.closest<HTMLElement>("[data-editor-section-id]");
+                        if (!section) return;
+                        clickEvent.preventDefault();
+                        const index = Number(section.dataset.editorSectionId);
+                        if (clickEvent.ctrlKey || clickEvent.metaKey || clickEvent.shiftKey) {
+                          const currentSelection = selectedSectionIndicesRef.current;
+                          const nextSelection = currentSelection.includes(index)
+                            ? currentSelection.filter((item) => item !== index)
+                            : [...currentSelection, index];
+                          selectedSectionIndicesRef.current = nextSelection;
+                          setSelectedSectionIndices(nextSelection);
+                          setSelectedSectionIndex(nextSelection[nextSelection.length - 1] ?? null);
+                        } else {
+                          setSelectedSectionIndex(index);
+                          setSelectedSectionIndices([index]);
+                        }
+                      });
+                      highlightSelectedSections(doc);
+                    }}
+                    className="w-full h-full border-0 bg-white"
+                  />
+                ) : (
+                  <div className="h-full flex items-center justify-center text-sm text-gray-400">Add elements to build this report card</div>
+                )}
+              </div>
+            </div>
+          </main>
+
+          <aside className="border-l border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 p-4 overflow-y-auto">
+            <div className="flex items-center justify-between mb-4"><h3 className="text-sm font-bold">{selectedSectionIndex === null ? "Page properties" : `Section: ${selectedSectionName}`}</h3><span className="text-[10px] px-2 py-1 rounded-full bg-gray-100 dark:bg-gray-800 text-gray-500">A4</span></div>
+            {selectedSectionIndex !== null && (
+              <div className="mb-4 space-y-3 rounded-lg border border-blue-200 dark:border-blue-900 p-3">
+                <p className="text-xs text-gray-500">
+                  {selectedSectionIndices.length > 1
+                    ? `${selectedSectionIndices.length} sections selected. Ctrl/Cmd-click to add or remove sections.`
+                    : "Selected report section — edit its HTML content or remove it. Ctrl/Cmd-click other sections to multi-select."}
+                </p>
+                {selectedSectionIndices.length > 1 && (
+                  <button onClick={groupSelectedSections} className="w-full rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white">
+                    Group {selectedSectionIndices.length} sections
+                  </button>
+                )}
+                {selectedSectionIndices.length === 1 && selectedSectionName.startsWith("Group") && (
+                  <button onClick={ungroupSelectedSection} className="w-full rounded-lg border border-gray-200 py-2 text-xs font-semibold">
+                    Ungroup sections
+                  </button>
+                )}
+                <textarea
+                  aria-label="Selected section content"
+                  value={selectedSectionContent}
+                  onChange={(e) => setSelectedSectionContent(e.target.value)}
+                  spellCheck={false}
+                  className="w-full h-40 resize-y rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-3 py-2 font-mono text-[10px]"
+                />
+                <button onClick={applySelectedSection} className="w-full rounded-lg bg-blue-600 py-2 text-xs font-semibold text-white">Apply section changes</button>
+                <button onClick={deleteSelectedSection} className="w-full rounded-lg border border-red-200 py-2 text-xs font-semibold text-red-600 hover:bg-red-50">Delete section</button>
+              </div>
+            )}
+            <div className="space-y-4">
+              <label className="block text-xs font-medium">Orientation<select value={pageOrientation} onChange={(e) => setPageOrientation(e.target.value as "portrait" | "landscape")} className="mt-2 w-full rounded-lg border border-gray-200 dark:border-gray-700 bg-transparent px-3 py-2 text-xs"><option value="portrait">Portrait</option><option value="landscape">Landscape</option></select></label>
+              <label className="block text-xs font-medium">Primary color<input type="color" value={primaryColor} onChange={(e) => applyTheme(e.target.value, secondaryColor, headingFont, bodyFont)} className="mt-2 w-full h-9 rounded border-0" /></label>
+              <label className="block text-xs font-medium">Template HTML<textarea value={editorHtml} onChange={(e) => updateEditorHtml(e.target.value)} spellCheck={false} className="mt-2 w-full h-36 resize-y rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-3 py-2 font-mono text-[10px]" /></label>
+              <label className="block text-xs font-medium">Custom CSS<textarea value={editorCss} onChange={(e) => updateEditorCss(e.target.value)} spellCheck={false} className="mt-2 w-full h-32 resize-y rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 px-3 py-2 font-mono text-[10px]" /></label>
+            </div>
+          </aside>
+        </div>
+        {editorPreviewMode && (
+          <div className="fixed inset-0 z-[100] flex flex-col bg-slate-950/95 text-white">
+            <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 px-5">
+              <div>
+                <h2 className="text-sm font-semibold">{active?.name || "Report card preview"}</h2>
+                <p className="text-[11px] text-gray-400">A4 {pageOrientation} · Sample student data</p>
+              </div>
+              <button
+                onClick={() => setEditorPreviewMode(false)}
+                className="inline-flex items-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-sm hover:bg-white/20"
+              >
+                <XMarkIcon className="h-4 w-4" /> Close preview
+              </button>
+            </div>
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
+              {(() => {
+                const pageWidth = pageOrientation === "portrait" ? 794 : 1123;
+                const pageHeight = pageOrientation === "portrait" ? 1123 : 794;
+                return (
+                  <div
+                    className="relative shrink-0 bg-white shadow-2xl"
+                    style={{
+                      width: `${pageWidth * fullscreenPreviewScale}px`,
+                      height: `${pageHeight * fullscreenPreviewScale}px`,
+                    }}
+                  >
+                    <iframe
+                      title="Fullscreen A4 report card preview"
+                      srcDoc={editorPreview}
+                      sandbox=""
+                      className="absolute left-0 top-0 border-0 bg-white"
+                      style={{
+                        width: `${pageWidth}px`,
+                        height: `${pageHeight}px`,
+                        transform: `scale(${fullscreenPreviewScale})`,
+                        transformOrigin: "top left",
+                      }}
+                    />
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
   // =========================== COMPARE ===========================
   const renderCompare = () => (
     <div className="space-y-4">
@@ -1253,9 +2115,9 @@ export default function ReportDesigner() {
           : "bg-gradient-to-br from-blue-50 via-white to-blue-50 text-gray-900"
       }`}
     >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10">
+      <div className={`${view === "editor" ? "w-full" : "max-w-7xl mx-auto"} px-4 sm:px-6 lg:px-8 ${view === "editor" ? "py-0" : "py-6 sm:py-10"}`}>
         {/* header */}
-        <div className="flex items-center gap-3 mb-6">
+        {view !== "editor" && <div className="flex items-center gap-3 mb-6">
           {view !== "dashboard" && (
             <button
               onClick={() => {
@@ -1279,7 +2141,7 @@ export default function ReportDesigner() {
               live data.
             </p>
           </div>
-        </div>
+        </div>}
 
         <AnimatePresence mode="wait">
           <motion.div
@@ -1294,6 +2156,7 @@ export default function ReportDesigner() {
             {view === "generating" && renderGenerating()}
             {view === "compare" && renderCompare()}
             {view === "assign" && renderAssign()}
+            {view === "editor" && renderEditor()}
           </motion.div>
         </AnimatePresence>
       </div>

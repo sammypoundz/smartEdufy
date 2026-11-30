@@ -21,7 +21,7 @@ import { useTokenWallet } from "./useTokenWallet";
 import { api } from "../utils/api";
 
 // Real extraction: the file is sent to POST /api/ai-scan/result-sheet, which
-// uses Gemini vision to read the table (printed or handwritten). The scanned
+// uses OpenRouter vision to read the table (printed or handwritten). The scanned
 // rows are then reviewed here and can be pushed into the Result Compiler via
 // the Results page.
 

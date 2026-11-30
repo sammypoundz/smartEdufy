@@ -186,6 +186,12 @@ export default function AdminLayout() {
   const unreadCount = getUnreadNotificationCount();
   const navigate = useNavigate();
   const location = useLocation();
+  const [topBarExpanded, setTopBarExpanded] = useState(false);
+  const isReportDesigner = location.pathname === '/admin/report-designer';
+
+  useEffect(() => {
+    setTopBarExpanded(false);
+  }, [location.pathname]);
 
   // Users whose default dashboard is NOT the admin panel (e.g. a teacher or
   // accountant granted admin privileges) get a quick way back home from the
@@ -525,7 +531,7 @@ export default function AdminLayout() {
       theme === 'dark' ? 'bg-[#0B1120]' : 'bg-gradient-to-br from-blue-50 via-white to-blue-50'
     }`}>
       {/* ====== Super Admin impersonation bar ====== */}
-      {impersonatedBy && (
+      {impersonatedBy && !isReportDesigner && (
         <ImpersonationBar dark={theme === 'dark'} />
       )}
       {/* ====== Desktop Sidebar ====== */}
@@ -932,7 +938,23 @@ export default function AdminLayout() {
       <div className={`flex flex-col flex-1 transition-all duration-300 ${
         effectiveIsCollapsed ? 'md:pl-20' : 'md:pl-72'
       }`}>
-        <header className={`sticky top-0 z-50 flex h-16 items-center justify-between px-6 shadow-sm transition-all duration-300 ${
+        {isReportDesigner && (
+          <div
+            className="fixed left-0 right-0 top-0 z-[69] h-3"
+            onMouseEnter={() => setTopBarExpanded(true)}
+            onFocus={() => setTopBarExpanded(true)}
+            aria-hidden="true"
+          />
+        )}
+        <header
+          onMouseEnter={() => isReportDesigner && setTopBarExpanded(true)}
+          onMouseLeave={() => isReportDesigner && setTopBarExpanded(false)}
+          className={`${isReportDesigner
+            ? `fixed left-0 right-0 top-0 z-[70] ${effectiveIsCollapsed ? 'md:left-20' : 'md:left-72'}`
+            : 'sticky top-0 z-50'
+          } flex h-16 items-center justify-between px-6 shadow-sm transition-transform duration-300 ${
+          isReportDesigner && !topBarExpanded ? '-translate-y-full' : 'translate-y-0'
+        } ${
           theme === 'dark'
             ? 'bg-white/5 backdrop-blur-xl border-b border-white/10'
             : 'bg-white/30 backdrop-blur-md border-b border-white/20'

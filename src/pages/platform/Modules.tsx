@@ -2244,7 +2244,7 @@ export function SystemHealthPage() {
       status: d.database === "UP" ? "UP" : "DOWN",
     },
     {
-      name: "AI Provider (Gemini)",
+      name: "AI Provider (OpenRouter)",
       status: d.aiProvider === "UP" ? "UP" : "DEGRADED",
     },
   ];
