@@ -157,16 +157,6 @@ function App() {
         <Route path="/platform/login" element={
           <PlatformAuthProvider><PlatformLogin /></PlatformAuthProvider>
         } />
-        <Route path="/platform/*" element={
-          <PlatformAuthProvider>
-            <PlatformGuard />
-          </PlatformAuthProvider>
-        } />
-        <Route path="/platform" element={
-          <PlatformAuthProvider>
-            <PlatformGuard />
-          </PlatformAuthProvider>
-        } />
 
         {/* Public routes – no layout */}
         <Route path="/forgot-password" element={<ForgotPassword />} />
@@ -255,7 +245,11 @@ function App() {
         </Route>
 
         {/* ====== SUPER ADMIN ROUTES ====== */}
-        <Route path="/platform" element={<SuperAdminLayout />}>
+        <Route path="/platform" element={
+          <PlatformAuthProvider>
+            <PlatformGuard />
+          </PlatformAuthProvider>
+        }>
           <Route index element={<PlatformOverview />} />
           <Route path="dashboard" element={<PlatformOverview />} />
           <Route path="schools" element={<SchoolsPage />} />

@@ -98,6 +98,17 @@ function normalizeReportCardDefaults(value: unknown): ReportCardDefaults {
   };
 }
 
+function colorInputValue(value: string, fallback: string): string {
+  const match = value.match(/^rgba?\(([^)]+)\)$/i);
+  if (!match) return /^#[\da-f]{6}$/i.test(value) ? value : fallback;
+  const channels = match[1].split(",").map((channel) => channel.trim());
+  if (channels.length > 3 && Number(channels[3]) === 0) return fallback;
+  return `#${channels
+    .slice(0, 3)
+    .map((channel) => Number(channel).toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
 const EMPTY_REPORT_CARD_DEFAULTS: ReportCardDefaults = {
   formTeacherName: "",
   teacherRemark: "",
@@ -131,6 +142,16 @@ interface YearRow {
   isActive?: boolean;
   terms?: { id: string; name: string }[];
 }
+
+type EditableStyleProperty =
+  | "color"
+  | "backgroundColor"
+  | "borderColor"
+  | "fontSize"
+  | "fontFamily"
+  | "fontWeight"
+  | "fontStyle"
+  | "textAlign";
 
 type View = "dashboard" | "upload" | "generating" | "compare" | "assign" | "assignments" | "editor";
 
@@ -246,8 +267,36 @@ export default function ReportDesigner() {
   const [selectedSectionIndices, setSelectedSectionIndices] = useState<number[]>([]);
   const [selectedSectionContent, setSelectedSectionContent] = useState("");
   const [selectedSectionName, setSelectedSectionName] = useState("");
+  const [selectedElementPath, setSelectedElementPath] = useState<number[] | null>(null);
+  const [selectedElementName, setSelectedElementName] = useState("");
+  const [elementStyles, setElementStyles] = useState({
+    color: "#111827",
+    backgroundColor: "#ffffff",
+    borderColor: "#d1d5db",
+    fontSize: "11",
+    fontFamily: "Arial",
+    fontWeight: "400",
+    fontStyle: "normal",
+    textAlign: "left",
+  });
   const editorIframeRef = useRef<HTMLIFrameElement>(null);
   const selectedSectionIndicesRef = useRef<number[]>([]);
+  const sectionDragRef = useRef<{
+    element: HTMLElement;
+    root: HTMLElement;
+    index: number;
+    path: number[];
+    isSection: boolean;
+    pointerId: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    startPointerX: number;
+    startPointerY: number;
+    initialTranslateX: number;
+    initialTranslateY: number;
+    started: boolean;
+  } | null>(null);
 
   useEffect(() => {
     selectedSectionIndicesRef.current = selectedSectionIndices;
@@ -754,7 +803,7 @@ export default function ReportDesigner() {
     const demoCss = `
   * { box-sizing: border-box; }
   body { margin: 0; background: #fff; }
-  .rc { width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 12px; }
+  .rc { position: relative; width: 794px; min-height: 1123px; margin: 0 auto; padding: 22px 26px 18px; font-family: "Segoe UI", Arial, sans-serif; color: #111827; background: #fff; font-size: 12px; }
   .rc-header { height: 118px; display: grid; grid-template-columns: 150px 1fr 90px; align-items: center; border: 1px solid #d1d5db; border-bottom: 0; }
   .rc-logo { height: 100%; display: grid; place-items: center; }
   .rc-logo img { max-width: 100px; max-height: 100px; object-fit: contain; }
@@ -771,7 +820,7 @@ export default function ReportDesigner() {
   table.rc-table { width: 100%; border-collapse: collapse; font-size: 9.5px; margin-top: 10px; }
   .rc-table th,.rc-table td { border: 1px solid #d1d5db; text-align: center; height: 25px; padding: 3px 4px; }.rc-table th { color: #111827; background: #f8fafc; }.rc-table td:first-child,.rc-table th:first-child { text-align: left; }
   .rc-grade { border: 1px solid #d1d5db; border-top: 0; min-height: 42px; display: flex; align-items: center; justify-content: space-between; padding: 5px 8px; font-size: 9.5px; }
-  .rc-traits { height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; }
+  .rc-traits { min-height: 220px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; align-items: start; padding-top: 24px; padding-bottom: 16px; margin-bottom: 16px; }
   .rc-traits table { width: 100%; border-collapse: collapse; font-size: 8.5px; }.rc-traits th { background: #04a9df; color: #111827; }.rc-traits th,.rc-traits td { border: 1px solid #d1d5db; height: 21px; padding: 2px 5px; }.rc-traits td:last-child { text-align: center; }
   .rc-scale h3 { margin: 0 0 4px; background: #03a9df; text-align: center; font-size: 12px; height: 24px; line-height: 24px; }.rc-scale p { margin: 4px 0; font-size: 9.5px; line-height: 1.25; }
   .rc-remark,.rc-signature,.rc-resumption { border: 1px solid #d1d5db; border-bottom: 0; min-height: 47px; display: flex; align-items: center; gap: 7px; padding: 7px 12px; }.rc-remark:last-of-type { border-bottom: 1px solid #d1d5db; }
@@ -799,6 +848,8 @@ export default function ReportDesigner() {
     setSelectedSectionIndex(null);
     setSelectedSectionIndices([]);
     selectedSectionIndicesRef.current = [];
+    setSelectedElementPath(null);
+    setSelectedElementName("");
     try {
       const page = JSON.parse(t.pageConfigurations || "{}");
       setPageOrientation(page.orientation === "landscape" ? "landscape" : "portrait");
@@ -882,8 +933,15 @@ export default function ReportDesigner() {
     const sourceCss = cssOverride ?? editorCss;
     const sourceDocument = new DOMParser().parseFromString(sourceHtml, "text/html");
     const sourceRoot = sourceDocument.querySelector(".rc") || sourceDocument.body;
+    const addElementPaths = (element: Element, path: number[]) => {
+      element.setAttribute("data-editor-element-path", path.join("."));
+      Array.from(element.children).forEach((child, index) =>
+        addElementPaths(child, [...path, index]),
+      );
+    };
     Array.from(sourceRoot.children).forEach((section, index) => {
       section.setAttribute("data-editor-section-id", String(index));
+      addElementPaths(section, [index]);
     });
     const interactiveHtml = sourceDocument.body.innerHTML;
     const sample: Record<string, any> = {
@@ -929,7 +987,7 @@ export default function ReportDesigner() {
         .join("");
       finalHtml = bound.replace(tbodyRe, `<tbody>${cloned}</tbody>`);
     }
-    setEditorPreview(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>${sourceCss}\n[data-editor-section-id] { cursor: pointer; }\n[data-editor-section-id]:hover { outline: 2px solid #60a5fa; outline-offset: -2px; }\n</style></head><body>${finalHtml}</body></html>`);
+    setEditorPreview(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>${sourceCss}\nbody { margin: 0; display: flex; flex-direction: column; align-items: center; }\n.rc-assessments, .rc-traits { height: auto !important; min-height: 220px; padding-bottom: 16px; margin-bottom: 16px; overflow: visible !important; break-inside: avoid; page-break-inside: avoid; }\n.rc-remark, .rc-signature, .rc-resumption { clear: both; }\n.rc { position: relative; }\n[data-editor-element-path] { cursor: grab; pointer-events: auto !important; touch-action: none; }\n[data-editor-element-path]:active { cursor: grabbing; }\n[data-editor-element-path]:hover { outline: 2px solid #60a5fa; outline-offset: -2px; }\n</style></head><body>${finalHtml}</body></html>`);
   }, [editorHtml, editorCss, schoolBranding, reportCardDefaults]);
 
   useEffect(() => {
@@ -947,6 +1005,7 @@ export default function ReportDesigner() {
     const section = root.children.item(selectedSectionIndex);
     if (!section) {
       setSelectedSectionIndex(null);
+      setSelectedElementPath(null);
       return;
     }
     setSelectedSectionContent(section.innerHTML);
@@ -958,14 +1017,18 @@ export default function ReportDesigner() {
   }, [editorHtml, selectedSectionIndex]);
 
   const highlightSelectedSections = useCallback((doc: Document) => {
-    doc.querySelectorAll("[data-editor-section-id]").forEach((section) => {
-      const selected = selectedSectionIndices.includes(
-        Number(section.getAttribute("data-editor-section-id")),
-      );
-      (section as HTMLElement).style.outline = selected ? "2px solid #2563eb" : "";
-      (section as HTMLElement).style.outlineOffset = selected ? "-2px" : "";
+    const selectedPath = selectedElementPath?.join(".");
+    doc.querySelectorAll<HTMLElement>("[data-editor-element-path]").forEach((element) => {
+      const pathSelected =
+        element.getAttribute("data-editor-element-path") === selectedPath;
+      const sectionId = element.getAttribute("data-editor-section-id");
+      const sectionSelected =
+        sectionId !== null && selectedSectionIndices.includes(Number(sectionId));
+      const selected = pathSelected || sectionSelected;
+      element.style.outline = selected ? "2px solid #2563eb" : "";
+      element.style.outlineOffset = selected ? "-2px" : "";
     });
-  }, [selectedSectionIndices]);
+  }, [selectedElementPath, selectedSectionIndices]);
 
   useEffect(() => {
     const doc = editorIframeRef.current?.contentDocument;
@@ -984,6 +1047,39 @@ export default function ReportDesigner() {
     toast.success("Section updated");
   };
 
+  const updateSelectedElementStyle = (
+    property: EditableStyleProperty,
+    value: string,
+    displayValue = value,
+  ) => {
+    if (selectedSectionIndex === null) return;
+    const doc = new DOMParser().parseFromString(editorHtml, "text/html");
+    const root = doc.querySelector(".rc") || doc.body;
+    const targets =
+      selectedSectionIndices.length > 1
+        ? selectedSectionIndices
+            .map((index) => root.children.item(index))
+            .filter((element): element is HTMLElement => element instanceof HTMLElement)
+        : (() => {
+            if (!selectedElementPath) return [];
+            let element: Element | null = root;
+            for (const index of selectedElementPath) {
+              element = element?.children.item(index) ?? null;
+            }
+            return element instanceof HTMLElement ? [element] : [];
+          })();
+    if (targets.length === 0) return;
+    targets.forEach((element) => {
+      if (property === "backgroundColor") {
+        element.style.background = value;
+      } else {
+        element.style[property] = value;
+      }
+    });
+    updateEditorHtml(doc.body.innerHTML);
+    setElementStyles((current) => ({ ...current, [property]: displayValue }));
+  };
+
   const deleteSelectedSection = () => {
     if (selectedSectionIndex === null) return;
     const doc = new DOMParser().parseFromString(editorHtml, "text/html");
@@ -993,6 +1089,7 @@ export default function ReportDesigner() {
     updateEditorHtml(doc.body.innerHTML);
     setSelectedSectionIndex(null);
     setSelectedSectionIndices([]);
+    setSelectedElementPath(null);
     toast.success("Section deleted");
   };
 
@@ -1003,15 +1100,18 @@ export default function ReportDesigner() {
     const indexes = [...new Set(selectedSectionIndices)].sort((a, b) => a - b);
     const selected = indexes.map((index) => root.children.item(index)).filter((node): node is Element => Boolean(node));
     if (selected.length < 2) return;
-    const firstIndex = indexes[0];
+    const firstSection = selected[0];
     const group = doc.createElement("div");
     group.className = "report-section-group";
     group.setAttribute("data-editor-label", `Group (${selected.length} sections)`);
+    root.insertBefore(group, firstSection);
     selected.forEach((section) => group.appendChild(section));
-    root.insertBefore(group, root.children.item(firstIndex) || null);
+    const groupIndex = Array.from(root.children).indexOf(group);
     updateEditorHtml(doc.body.innerHTML);
-    setSelectedSectionIndex(firstIndex);
-    setSelectedSectionIndices([firstIndex]);
+    setSelectedSectionIndex(groupIndex);
+    setSelectedSectionIndices([groupIndex]);
+    setSelectedElementPath([groupIndex]);
+    setSelectedElementName("Group");
     toast.success(`${selected.length} sections grouped`);
   };
 
@@ -1028,6 +1128,7 @@ export default function ReportDesigner() {
     updateEditorHtml(doc.body.innerHTML);
     setSelectedSectionIndex(null);
     setSelectedSectionIndices([]);
+    setSelectedElementPath(null);
     toast.success("Sections ungrouped");
   };
 
@@ -1050,6 +1151,202 @@ export default function ReportDesigner() {
     runEditorPreview(editorHtml, css);
   };
 
+  const attachEditorInteractions = (doc: Document) => {
+    const root = doc.querySelector<HTMLElement>(".rc") || doc.body;
+    doc.addEventListener("pointerdown", (pointerEvent) => {
+      const target = pointerEvent.target as HTMLElement | null;
+      const element = target?.closest<HTMLElement>("[data-editor-element-path]");
+      const section = target?.closest<HTMLElement>("[data-editor-section-id]");
+      const index = Number(section?.dataset.editorSectionId);
+      const path = element?.dataset.editorElementPath?.split(".").map(Number);
+      if (
+        !element ||
+        !section ||
+        !path?.length ||
+        !path.every(Number.isInteger) ||
+        pointerEvent.button !== 0 ||
+        !Number.isInteger(index) ||
+        root.children.item(index) !== section
+      ) {
+        return;
+      }
+      const elementBounds = element.getBoundingClientRect();
+      const translate = doc.defaultView
+        ?.getComputedStyle(element)
+        .getPropertyValue("translate")
+        .trim()
+        .split(/\s+/) || [];
+      sectionDragRef.current = {
+        element,
+        root,
+        index,
+        path,
+        isSection: element === section,
+        pointerId: pointerEvent.pointerId,
+        offsetX: pointerEvent.clientX - elementBounds.left,
+        offsetY: pointerEvent.clientY - elementBounds.top,
+        width: elementBounds.width,
+        startPointerX: pointerEvent.clientX,
+        startPointerY: pointerEvent.clientY,
+        initialTranslateX: Number.parseFloat(translate[0]) || 0,
+        initialTranslateY: Number.parseFloat(translate[1]) || 0,
+        started: false,
+      };
+      element.setPointerCapture(pointerEvent.pointerId);
+    });
+    doc.addEventListener("pointermove", (pointerEvent) => {
+      const drag = sectionDragRef.current;
+      if (!drag || pointerEvent.pointerId !== drag.pointerId) return;
+      if (
+        !drag.started &&
+        Math.hypot(
+          pointerEvent.clientX - drag.startPointerX,
+          pointerEvent.clientY - drag.startPointerY,
+        ) < 3
+      ) {
+        return;
+      }
+      drag.started = true;
+      pointerEvent.preventDefault();
+      if (drag.isSection) {
+        const rootBounds = drag.root.getBoundingClientRect();
+        const left = Math.max(
+          0,
+          Math.min(
+            rootBounds.width - drag.width,
+            pointerEvent.clientX - rootBounds.left - drag.offsetX,
+          ),
+        );
+        const top = Math.max(
+          0,
+          pointerEvent.clientY - rootBounds.top - drag.offsetY,
+        );
+        drag.element.style.position = "absolute";
+        drag.element.style.left = `${left}px`;
+        drag.element.style.top = `${top}px`;
+        drag.element.style.width = `${drag.width}px`;
+        drag.element.style.margin = "0";
+        drag.element.style.zIndex = "1";
+      } else {
+        const left =
+          drag.initialTranslateX + pointerEvent.clientX - drag.startPointerX;
+        const top =
+          drag.initialTranslateY + pointerEvent.clientY - drag.startPointerY;
+        drag.element.style.setProperty("translate", `${left}px ${top}px`);
+      }
+    });
+    doc.addEventListener("pointerup", (pointerEvent) => {
+      const drag = sectionDragRef.current;
+      if (!drag || pointerEvent.pointerId !== drag.pointerId) return;
+      sectionDragRef.current = null;
+      if (!drag.started) return;
+      pointerEvent.preventDefault();
+      const updatedDoc = new DOMParser().parseFromString(editorHtml, "text/html");
+      const updatedRoot =
+        updatedDoc.querySelector<HTMLElement>(".rc") || updatedDoc.body;
+      const section = updatedRoot.children.item(drag.index) as HTMLElement | null;
+      if (!section) return;
+      let movedElement: Element | null = updatedRoot;
+      for (const pathIndex of drag.path) {
+        movedElement = movedElement?.children.item(pathIndex) ?? null;
+      }
+      if (!(movedElement instanceof HTMLElement)) return;
+      if (drag.isSection) {
+        movedElement.style.position = "absolute";
+        movedElement.style.left = drag.element.style.left;
+        movedElement.style.top = drag.element.style.top;
+        movedElement.style.width = drag.element.style.width;
+        movedElement.style.margin = "0";
+        movedElement.style.zIndex = "1";
+        if (updatedRoot.classList.contains("rc")) {
+          updatedRoot.style.position = "relative";
+        }
+      } else {
+        movedElement.style.setProperty(
+          "translate",
+          drag.element.style.getPropertyValue("translate"),
+        );
+      }
+      updateEditorHtml(updatedDoc.body.innerHTML);
+      setSelectedSectionIndex(drag.index);
+      setSelectedSectionIndices([drag.index]);
+      selectedSectionIndicesRef.current = [drag.index];
+      setSelectedElementPath(drag.path);
+      setSelectedElementName(
+        movedElement.getAttribute("data-editor-label") ||
+          movedElement.className.toString().replace(/^rc-/, "").replace(/[-_]/g, " ") ||
+          movedElement.tagName.toLowerCase(),
+      );
+    });
+    doc.addEventListener("pointercancel", () => {
+      sectionDragRef.current = null;
+    });
+    doc.addEventListener("click", (clickEvent) => {
+      const target = clickEvent.target as HTMLElement | null;
+      const element = target?.closest<HTMLElement>("[data-editor-element-path]");
+      const section = target?.closest<HTMLElement>("[data-editor-section-id]");
+      if (!element || !section) return;
+      clickEvent.preventDefault();
+      const path = element.dataset.editorElementPath?.split(".").map(Number);
+      if (path?.length && path.every(Number.isInteger)) {
+        setSelectedElementPath(path);
+        const className = typeof element.className === "string" ? element.className : "";
+        setSelectedElementName(
+          element.getAttribute("data-editor-label") ||
+            className
+              .split(/\s+/)
+              .filter(Boolean)
+              .map((name) => name.replace(/^rc-/, "").replace(/[-_]/g, " "))
+              .join(" ") ||
+            element.tagName.toLowerCase(),
+        );
+        const computed = doc.defaultView?.getComputedStyle(element);
+        if (computed) {
+          const fontSize = Number.parseFloat(computed.fontSize);
+          const weight = Number.parseInt(computed.fontWeight, 10);
+          const fontFamily = computed.fontFamily.toLowerCase();
+          setElementStyles({
+            color: colorInputValue(computed.color, "#111827"),
+            backgroundColor: colorInputValue(computed.backgroundColor, "#ffffff"),
+            borderColor: colorInputValue(computed.borderColor, "#d1d5db"),
+            fontSize: Number.isFinite(fontSize) ? String(Math.round(fontSize)) : "11",
+            fontFamily: fontFamily.includes("georgia")
+              ? "Georgia"
+              : fontFamily.includes("verdana")
+                ? "Verdana"
+                : fontFamily.includes("arial")
+                  ? "Arial"
+                  : "Segoe UI",
+            fontWeight:
+              Number.isFinite(weight) && weight >= 650
+                ? "700"
+                : Number.isFinite(weight) && weight >= 550
+                  ? "600"
+                  : "400",
+            fontStyle: computed.fontStyle === "italic" ? "italic" : "normal",
+            textAlign: ["center", "right", "justify"].includes(computed.textAlign)
+              ? computed.textAlign
+              : "left",
+          });
+        }
+      }
+      const index = Number(section.dataset.editorSectionId);
+      if (clickEvent.ctrlKey || clickEvent.metaKey || clickEvent.shiftKey) {
+        const currentSelection = selectedSectionIndicesRef.current;
+        const nextSelection = currentSelection.includes(index)
+          ? currentSelection.filter((item) => item !== index)
+          : [...currentSelection, index];
+        selectedSectionIndicesRef.current = nextSelection;
+        setSelectedSectionIndices(nextSelection);
+        setSelectedSectionIndex(nextSelection[nextSelection.length - 1] ?? null);
+      } else {
+        setSelectedSectionIndex(index);
+        setSelectedSectionIndices([index]);
+      }
+    });
+    highlightSelectedSections(doc);
+  };
+
   const undoEditor = () => {
     if (editorHistoryIndex <= 0) return;
     const nextIndex = editorHistoryIndex - 1;
@@ -1060,6 +1357,7 @@ export default function ReportDesigner() {
     setEditorDirty(true);
     setSelectedSectionIndex(null);
     setSelectedSectionIndices([]);
+    setSelectedElementPath(null);
     runEditorPreview(snapshot.html, snapshot.css);
   };
 
@@ -1073,6 +1371,7 @@ export default function ReportDesigner() {
     setEditorDirty(true);
     setSelectedSectionIndex(null);
     setSelectedSectionIndices([]);
+    setSelectedElementPath(null);
     runEditorPreview(snapshot.html, snapshot.css);
   };
 
@@ -1135,6 +1434,8 @@ export default function ReportDesigner() {
     const insertedIndex = Array.from(root.children).indexOf(section);
     setSelectedSectionIndex(insertedIndex);
     setSelectedSectionIndices([insertedIndex]);
+    setSelectedElementPath([insertedIndex]);
+    setSelectedElementName(label);
     toast.success(`${label} added to the report card`);
   };
 
@@ -1770,6 +2071,7 @@ export default function ReportDesigner() {
               <span className="w-12 text-center text-xs font-semibold">{editorZoom}%</span>
               <button onClick={() => setEditorZoom((z) => Math.min(150, z + 10))} className="p-1.5 rounded hover:bg-gray-100 dark:hover:bg-gray-800" aria-label="Zoom in"><PlusIcon className="h-4 w-4" /></button>
               <button onClick={() => setEditorZoom(72)} className="ml-2 text-xs text-gray-500 hover:text-blue-600">Fit</button>
+              <span className="ml-3 text-xs text-gray-500">Drag sections to reposition</span>
               <button onClick={() => setPageOrientation((o) => o === "portrait" ? "landscape" : "portrait")} className="ml-3 text-xs text-gray-500 hover:text-blue-600">{pageOrientation === "portrait" ? "A4 Portrait" : "A4 Landscape"}</button>
             </div>
             <div className="min-h-[calc(100%-44px)] flex justify-center py-8 px-6">
@@ -1782,27 +2084,7 @@ export default function ReportDesigner() {
                     sandbox="allow-same-origin"
                     onLoad={(event) => {
                       const doc = event.currentTarget.contentDocument;
-                      if (!doc) return;
-                      doc.addEventListener("click", (clickEvent) => {
-                        const target = clickEvent.target as HTMLElement | null;
-                        const section = target?.closest<HTMLElement>("[data-editor-section-id]");
-                        if (!section) return;
-                        clickEvent.preventDefault();
-                        const index = Number(section.dataset.editorSectionId);
-                        if (clickEvent.ctrlKey || clickEvent.metaKey || clickEvent.shiftKey) {
-                          const currentSelection = selectedSectionIndicesRef.current;
-                          const nextSelection = currentSelection.includes(index)
-                            ? currentSelection.filter((item) => item !== index)
-                            : [...currentSelection, index];
-                          selectedSectionIndicesRef.current = nextSelection;
-                          setSelectedSectionIndices(nextSelection);
-                          setSelectedSectionIndex(nextSelection[nextSelection.length - 1] ?? null);
-                        } else {
-                          setSelectedSectionIndex(index);
-                          setSelectedSectionIndices([index]);
-                        }
-                      });
-                      highlightSelectedSections(doc);
+                      if (doc) attachEditorInteractions(doc);
                     }}
                     className="w-full h-full border-0 bg-white"
                   />
@@ -1819,9 +2101,105 @@ export default function ReportDesigner() {
               <div className="mb-4 space-y-3 rounded-lg border border-blue-200 dark:border-blue-900 p-3">
                 <p className="text-xs text-gray-500">
                   {selectedSectionIndices.length > 1
-                    ? `${selectedSectionIndices.length} sections selected. Ctrl/Cmd-click to add or remove sections.`
-                    : "Selected report section — edit its HTML content or remove it. Ctrl/Cmd-click other sections to multi-select."}
+                    ? `${selectedSectionIndices.length} sections selected. Change styles for all, or group them to move them together.`
+                    : `Selected ${selectedElementName || "element"} — edit its appearance or HTML. Ctrl/Cmd-click sections to multi-select.`}
                 </p>
+                <div className="space-y-3 rounded-md bg-gray-50 dark:bg-gray-900 p-3">
+                  <p className="text-[11px] font-semibold">Element appearance</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    {([
+                      ["Text color", "color"],
+                      ["Background color", "backgroundColor"],
+                      ["Border color", "borderColor"],
+                    ] as const).map(([label, property]) => (
+                      <label key={property} className="text-[10px] text-gray-500">
+                        {label}
+                        <input
+                          type="color"
+                          value={elementStyles[property]}
+                          onChange={(event) =>
+                            updateSelectedElementStyle(property, event.target.value)
+                          }
+                          className="mt-1 h-8 w-full rounded border-0"
+                        />
+                      </label>
+                    ))}
+                    <label className="text-[10px] text-gray-500">
+                      Font size (px)
+                      <input
+                        type="number"
+                        min="6"
+                        max="72"
+                        value={elementStyles.fontSize}
+                        onChange={(event) =>
+                          updateSelectedElementStyle(
+                            "fontSize",
+                            `${event.target.value}px`,
+                            event.target.value,
+                          )
+                        }
+                        className="mt-1 w-full rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-2 py-1.5 text-xs"
+                      />
+                    </label>
+                    <label className="text-[10px] text-gray-500">
+                      Font family
+                      <select
+                        value={elementStyles.fontFamily}
+                        onChange={(event) =>
+                          updateSelectedElementStyle("fontFamily", event.target.value)
+                        }
+                        className="mt-1 w-full rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-2 py-2 text-xs"
+                      >
+                        <option>Segoe UI</option>
+                        <option>Arial</option>
+                        <option>Georgia</option>
+                        <option>Verdana</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] text-gray-500">
+                      Font weight
+                      <select
+                        value={elementStyles.fontWeight}
+                        onChange={(event) =>
+                          updateSelectedElementStyle("fontWeight", event.target.value)
+                        }
+                        className="mt-1 w-full rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-2 py-2 text-xs"
+                      >
+                        <option value="400">Regular</option>
+                        <option value="600">Semi-bold</option>
+                        <option value="700">Bold</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] text-gray-500">
+                      Text alignment
+                      <select
+                        value={elementStyles.textAlign}
+                        onChange={(event) =>
+                          updateSelectedElementStyle("textAlign", event.target.value)
+                        }
+                        className="mt-1 w-full rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-2 py-2 text-xs"
+                      >
+                        <option value="left">Left</option>
+                        <option value="center">Center</option>
+                        <option value="right">Right</option>
+                        <option value="justify">Justify</option>
+                      </select>
+                    </label>
+                    <label className="text-[10px] text-gray-500">
+                      Font style
+                      <select
+                        value={elementStyles.fontStyle}
+                        onChange={(event) =>
+                          updateSelectedElementStyle("fontStyle", event.target.value)
+                        }
+                        className="mt-1 w-full rounded border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-950 px-2 py-2 text-xs"
+                      >
+                        <option value="normal">Normal</option>
+                        <option value="italic">Italic</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
                 {selectedSectionIndices.length > 1 && (
                   <button onClick={groupSelectedSections} className="w-full rounded-lg bg-indigo-600 py-2 text-xs font-semibold text-white">
                     Group {selectedSectionIndices.length} sections
@@ -1856,14 +2234,26 @@ export default function ReportDesigner() {
             <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/10 px-5">
               <div>
                 <h2 className="text-sm font-semibold">{active?.name || "Report card preview"}</h2>
-                <p className="text-[11px] text-gray-400">A4 {pageOrientation} · Sample student data</p>
+                <p className="text-[11px] text-gray-400">A4 {pageOrientation} · Sample student data · Drag elements to reposition</p>
               </div>
-              <button
-                onClick={() => setEditorPreviewMode(false)}
-                className="inline-flex items-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-sm hover:bg-white/20"
-              >
-                <XMarkIcon className="h-4 w-4" /> Close preview
-              </button>
+              <div className="flex items-center gap-3">
+                <span className="hidden text-xs text-amber-300 sm:inline">
+                  {editorDirty ? "Unsaved changes" : "All changes saved"}
+                </span>
+                <button
+                  onClick={doSaveEditor}
+                  disabled={!editorDirty || editorBusy}
+                  className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {editorBusy ? "Saving…" : "Save changes"}
+                </button>
+                <button
+                  onClick={() => setEditorPreviewMode(false)}
+                  className="inline-flex items-center gap-2 rounded-lg bg-white/10 px-3 py-2 text-sm hover:bg-white/20"
+                >
+                  <XMarkIcon className="h-4 w-4" /> Close preview
+                </button>
+              </div>
             </div>
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
               {(() => {
@@ -1880,7 +2270,11 @@ export default function ReportDesigner() {
                     <iframe
                       title="Fullscreen A4 report card preview"
                       srcDoc={editorPreview}
-                      sandbox=""
+                      sandbox="allow-same-origin"
+                      onLoad={(event) => {
+                        const doc = event.currentTarget.contentDocument;
+                        if (doc) attachEditorInteractions(doc);
+                      }}
                       className="absolute left-0 top-0 border-0 bg-white"
                       style={{
                         width: `${pageWidth}px`,
@@ -2050,6 +2444,14 @@ export default function ReportDesigner() {
 
       {/* actions */}
       <div className="flex flex-wrap gap-3 justify-end">
+        {active && (
+          <button
+            onClick={() => loadAndOpenEditor(active)}
+            className={btnGhost}
+          >
+            Edit layout
+          </button>
+        )}
         <button
           onClick={() => {
             setView("dashboard");
@@ -2252,19 +2654,24 @@ export default function ReportDesigner() {
   // =========================== ASSIGN ===========================
   const renderAssign = () => {
     const year = years.find((y) => y.id === sessionId);
-    const conflicting = new Set(
-      existingAssignments
-        .filter(
-          (a) =>
-            a.isActive &&
-            a.templateId !== active?.id &&
-            a.academicSessionId === sessionId &&
-            (assignmentType === "ALL_TERMS"
-              ? a.assignmentType === "ALL_TERMS" || !a.term
-              : a.term === term),
-        )
-        .flatMap((a) => a.classIds),
-    );
+    const conflictingTemplates = new Map<string, string[]>();
+    for (const assignment of existingAssignments) {
+      if (
+        !assignment.isActive ||
+        assignment.templateId === active?.id ||
+        assignment.academicSessionId !== sessionId
+      ) {
+        continue;
+      }
+      const templateName =
+        templates.find((template) => template.id === assignment.templateId)
+          ?.name || "another template";
+      for (const classId of assignment.classIds) {
+        const names = conflictingTemplates.get(classId) || [];
+        if (!names.includes(templateName)) names.push(templateName);
+        conflictingTemplates.set(classId, names);
+      }
+    }
     return (
       <div className={`max-w-3xl mx-auto p-6 ${card} ${cardCls}`}>
         <h2 className="text-xl font-bold flex items-center gap-2">
@@ -2274,6 +2681,10 @@ export default function ReportDesigner() {
         <p className={`text-sm mt-1 ${muted}`}>
           Every student in an assigned class gets their report card rendered in
           this template. Unassigned classes keep the default report card.
+        </p>
+        <p className="mt-2 text-sm text-amber-700 dark:text-amber-300">
+          Selecting a class that already has a template replaces it for this
+          session. Other classes assigned to the previous template stay unchanged.
         </p>
 
         <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -2344,7 +2755,8 @@ export default function ReportDesigner() {
         <p className={`text-sm font-medium mt-5 mb-2`}>Classes</p>
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-h-72 overflow-y-auto pr-1">
           {classes.map((c) => {
-            const conflict = conflicting.has(c.id);
+            const replacedTemplates = conflictingTemplates.get(c.id) || [];
+            const conflict = replacedTemplates.length > 0;
             const sel = selectedClasses.includes(c.id);
             return (
               <button
@@ -2353,14 +2765,6 @@ export default function ReportDesigner() {
                   if (sel) {
                     setSelectedClasses((selected) =>
                       selected.filter((classId) => classId !== c.id),
-                    );
-                  } else if (conflict) {
-                    toast.error(
-                      `${c.name} already has a template for this ${
-                        assignmentType === "SPECIFIC_TERM"
-                          ? "term"
-                          : "session"
-                      }`,
                     );
                   } else {
                     setSelectedClasses((selected) => [...selected, c.id]);
@@ -2372,12 +2776,21 @@ export default function ReportDesigner() {
                     : dark
                     ? "border-gray-700 hover:border-gray-500"
                     : "border-gray-200 hover:border-gray-400"
-                } ${conflict ? "opacity-50" : ""}`}
+                } ${
+                  conflict && !sel
+                    ? "border-amber-400 bg-amber-50/60 dark:bg-amber-900/10"
+                    : ""
+                }`}
               >
                 {c.name}
                 {(c.arms?.length || 0) > 0 && (
                   <span className={`block text-xs ${muted}`}>
                     {c.arms!.map((a) => a.letter).join(", ")}
+                  </span>
+                )}
+                {conflict && (
+                  <span className="mt-1 block text-xs text-amber-700 dark:text-amber-300">
+                    Replaces: {replacedTemplates.join(", ")}
                   </span>
                 )}
                 {conflict && (

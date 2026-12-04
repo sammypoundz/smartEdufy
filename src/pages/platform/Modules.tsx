@@ -3,6 +3,7 @@
 // Notifications (M12), Audit Logs (M14).
 import { useState, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { isAxiosError } from "axios";
 import toast from "react-hot-toast";
 import platformApi from "../../utils/platformApi";
 import {
@@ -25,6 +26,7 @@ import {
   Legend,
 } from "recharts";
 import { useTheme } from "../../contexts/ThemeContext";
+import { usePlatformAuth } from "../../contexts/PlatformAuthContext";
 
 const useChartColors = () => {
   const { theme } = useTheme();
@@ -1621,17 +1623,39 @@ export function FeeAnalyticsPage() {
 // MODULE 7 — Edufy wallet & token management
 // ============================================================
 export function WalletsPage() {
+  const { user } = usePlatformAuth();
+  const canAdjustWallet =
+    user?.role === "SUPER_ADMIN" || user?.role === "FINANCE_ADMIN";
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [adjust, setAdjust] = useState<{ tokens: string; reason: string }>({
     tokens: "",
     reason: "",
   });
   const [tokenPrice, setTokenPrice] = useState("");
+  const [showCredit, setShowCredit] = useState(false);
+  const [creditSearch, setCreditSearch] = useState("");
+  const [creditSchoolId, setCreditSchoolId] = useState("");
+  const [creditTokens, setCreditTokens] = useState("");
+  const [creditReason, setCreditReason] = useState("");
   const qc = useQueryClient();
 
   const wallets = useQuery({
     queryKey: ["platform", "wallets"],
     queryFn: async () => (await platformApi.get("/wallets")).data,
+  });
+  const creditSchools = useQuery({
+    queryKey: ["platform", "wallet-credit-schools", creditSearch],
+    enabled: showCredit && canAdjustWallet,
+    queryFn: async () =>
+      (
+        await platformApi.get("/schools", {
+          params: {
+            q: creditSearch.trim() || undefined,
+            page: 1,
+            pageSize: 100,
+          },
+        })
+      ).data.schools as { id: string; name: string }[],
   });
   const price = useQuery({
     queryKey: ["platform", "tokenPrice"],
@@ -1656,6 +1680,34 @@ export function WalletsPage() {
     },
     onError: (e: any) =>
       toast.error(e?.response?.data?.error || "Adjustment failed"),
+  });
+
+  const creditMutation = useMutation({
+    mutationFn: async (credit: {
+      schoolId: string;
+      tokens: number;
+      reason: string;
+    }) =>
+      platformApi.post(`/wallets/${credit.schoolId}/adjust`, {
+        tokens: credit.tokens,
+        reason: credit.reason,
+      }),
+    onSuccess: (_response, credit) => {
+      toast.success(`${credit.tokens} tokens credited`);
+      setShowCredit(false);
+      setCreditSearch("");
+      setCreditSchoolId("");
+      setCreditTokens("");
+      setCreditReason("");
+      setSelectedId(credit.schoolId);
+      qc.invalidateQueries({ queryKey: ["platform"] });
+    },
+    onError: (error: unknown) => {
+      const message = isAxiosError<{ error?: string }>(error)
+        ? error.response?.data?.error
+        : undefined;
+      toast.error(message || "Token credit failed");
+    },
   });
 
   const updatePrice = useMutation({
@@ -1685,7 +1737,15 @@ export function WalletsPage() {
             Lite.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canAdjustWallet && (
+            <button
+              onClick={() => setShowCredit(true)}
+              className="rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2.5 text-sm font-bold text-white"
+            >
+              Credit School
+            </button>
+          )}
           <input
             type="number"
             value={tokenPrice}
@@ -1730,7 +1790,7 @@ export function WalletsPage() {
 
       <DataTable
         rows={w.wallets}
-        empty="No school wallets yet. Wallets are created on first token purchase or AI scan."
+        empty="No school wallets yet. Wallets are created on first token purchase, AI scan, or admin credit."
         columns={[
           {
             key: "schoolName",
@@ -1772,6 +1832,143 @@ export function WalletsPage() {
         ]}
       />
 
+      {showCredit && canAdjustWallet && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+          onClick={() => setShowCredit(false)}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="wallet-credit-title"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (
+                !creditSchoolId ||
+                !Number.isInteger(Number(creditTokens)) ||
+                Number(creditTokens) <= 0 ||
+                creditReason.trim().length < 5
+              ) {
+                return;
+              }
+              creditMutation.mutate({
+                schoolId: creditSchoolId,
+                tokens: Number(creditTokens),
+                reason: creditReason.trim(),
+              });
+            }}
+            onClick={(event) => event.stopPropagation()}
+            className="max-h-[90vh] w-full max-w-lg space-y-4 overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl dark:bg-gray-900"
+          >
+            <div>
+              <h2
+                id="wallet-credit-title"
+                className="text-xl font-extrabold"
+              >
+                Credit School Tokens
+              </h2>
+              <p className="mt-1 text-sm text-gray-500">
+                Add tokens to a school wallet. This adjustment is recorded in
+                the wallet ledger.
+              </p>
+            </div>
+            <label className="block text-sm font-semibold">
+              Find a school
+              <input
+                type="search"
+                value={creditSearch}
+                onChange={(event) => {
+                  setCreditSearch(event.target.value);
+                  setCreditSchoolId("");
+                }}
+                placeholder="Search by school name or subdomain"
+                className="mt-1 w-full rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-700 dark:bg-gray-800"
+              />
+            </label>
+            <label className="block text-sm font-semibold">
+              School
+              <select
+                required
+                value={creditSchoolId}
+                onChange={(event) => setCreditSchoolId(event.target.value)}
+                disabled={creditSchools.isLoading || creditSchools.isError}
+                className="mt-1 w-full rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-700 dark:bg-gray-800"
+              >
+                <option value="">
+                  {creditSchools.isLoading
+                    ? "Loading schools..."
+                    : "Select a school"}
+                </option>
+                {(creditSchools.data || []).map((school) => (
+                  <option key={school.id} value={school.id}>
+                    {school.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {creditSchools.isError && (
+              <p role="alert" className="text-sm text-rose-600">
+                Could not load schools. Try searching again.
+              </p>
+            )}
+            {!creditSchools.isLoading &&
+              !creditSchools.isError &&
+              creditSchools.data?.length === 0 && (
+                <p className="text-sm text-gray-500">
+                  No schools match that search.
+                </p>
+              )}
+            <label className="block text-sm font-semibold">
+              Tokens to add
+              <input
+                type="number"
+                min="1"
+                step="1"
+                required
+                value={creditTokens}
+                onChange={(event) => setCreditTokens(event.target.value)}
+                placeholder="e.g. 5"
+                className="mt-1 w-full rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-700 dark:bg-gray-800"
+              />
+            </label>
+            <label className="block text-sm font-semibold">
+              Reason
+              <input
+                required
+                minLength={5}
+                maxLength={300}
+                value={creditReason}
+                onChange={(event) => setCreditReason(event.target.value)}
+                placeholder="Reason for this credit"
+                className="mt-1 w-full rounded-xl border border-gray-300 px-4 py-2.5 text-sm dark:border-gray-700 dark:bg-gray-800"
+              />
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCredit(false)}
+                className="rounded-xl border border-gray-300 px-4 py-2.5 text-sm font-bold dark:border-gray-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={
+                  creditMutation.isPending ||
+                  !creditSchoolId ||
+                  !Number.isInteger(Number(creditTokens)) ||
+                  Number(creditTokens) <= 0 ||
+                  creditReason.trim().length < 5
+                }
+                className="rounded-xl bg-emerald-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+              >
+                {creditMutation.isPending ? "Crediting..." : "Credit Tokens"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {selectedId && walletDetail.data && (
         <div
           className="fixed inset-0 z-50 flex justify-end bg-black/50"
@@ -1810,35 +2007,45 @@ export function WalletsPage() {
               />
             </div>
 
-            <h3 className="font-bold mb-2">Wallet Adjustment</h3>
-            <div className="flex gap-2 mb-6">
-              <input
-                type="number"
-                value={adjust.tokens}
-                placeholder="Tokens (±)"
-                onChange={(e) =>
-                  setAdjust((a) => ({ ...a, tokens: e.target.value }))
-                }
-                className="flex-1 rounded-xl border border-gray-300 dark:border-gray-700 dark:bg-gray-800 px-4 py-2.5 text-sm"
-              />
-              <input
-                value={adjust.reason}
-                placeholder="Reason (required)"
-                onChange={(e) =>
-                  setAdjust((a) => ({ ...a, reason: e.target.value }))
-                }
-                className="flex-1 rounded-xl border border-gray-300 dark:border-gray-700 dark:bg-gray-800 px-4 py-2.5 text-sm"
-              />
-              <button
-                onClick={() =>
-                  adjustMutation.mutate({ schoolId: selectedId, ...adjust })
-                }
-                disabled={adjustMutation.isPending || !adjust.reason}
-                className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
-              >
-                Adjust
-              </button>
-            </div>
+            {canAdjustWallet && (
+              <>
+                <h3 className="font-bold mb-2">Wallet Adjustment</h3>
+                <div className="flex flex-wrap gap-2 mb-6">
+                  <input
+                    type="number"
+                    step="1"
+                    value={adjust.tokens}
+                    placeholder="Tokens (±)"
+                    onChange={(e) =>
+                      setAdjust((a) => ({ ...a, tokens: e.target.value }))
+                    }
+                    className="flex-1 rounded-xl border border-gray-300 dark:border-gray-700 dark:bg-gray-800 px-4 py-2.5 text-sm"
+                  />
+                  <input
+                    value={adjust.reason}
+                    placeholder="Reason (required)"
+                    onChange={(e) =>
+                      setAdjust((a) => ({ ...a, reason: e.target.value }))
+                    }
+                    className="flex-1 rounded-xl border border-gray-300 dark:border-gray-700 dark:bg-gray-800 px-4 py-2.5 text-sm"
+                  />
+                  <button
+                    onClick={() =>
+                      adjustMutation.mutate({ schoolId: selectedId, ...adjust })
+                    }
+                    disabled={
+                      adjustMutation.isPending ||
+                      !Number.isInteger(Number(adjust.tokens)) ||
+                      Number(adjust.tokens) === 0 ||
+                      adjust.reason.trim().length < 5
+                    }
+                    className="rounded-xl bg-blue-600 px-4 py-2.5 text-sm font-bold text-white disabled:opacity-50"
+                  >
+                    Adjust
+                  </button>
+                </div>
+              </>
+            )}
 
             <h3 className="font-bold mb-2">Ledger (last 100)</h3>
             <div className="space-y-1 text-sm max-h-96 overflow-y-auto">

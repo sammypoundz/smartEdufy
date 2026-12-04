@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 // import { motion } from 'framer-motion';  // ❌ removed – not used
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -97,6 +97,10 @@ export default function AdminResults() {
   const [showCompiled, setShowCompiled] = useState(false);
 
   const [history, setHistory] = useState<HistoryItem[]>([]);
+  const armsRequestRef = useRef(0);
+  const subjectsRequestRef = useRef(0);
+  const studentsRequestRef = useRef(0);
+  const compileRequestRef = useRef(0);
   // Fullscreen Master Sheet offcanvas (broadsheet of all subjects & students)
   const [showMasterSheet, setShowMasterSheet] = useState(false);
   // AI scanning happens in the Edufy agent panel (floating modal). When a
@@ -161,43 +165,79 @@ export default function AdminResults() {
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       // Keep gradingScaleGroup so grades use the scale assigned to the class in Academic Setup
-      setClasses(data.map((c: any) => ({ id: String(c.id), name: c.name, gradingScaleGroup: c.gradingScaleGroup ?? null })));
-      if (data.length > 0 && !selectedClassId) setSelectedClassId(data[0].id);
+      const loadedClasses: Class[] = data.map((c: any) => ({
+        id: String(c.id),
+        name: c.name,
+        gradingScaleGroup: c.gradingScaleGroup ?? null,
+      }));
+      setClasses(loadedClasses);
+      if (loadedClasses.length > 0 && !selectedClassId) setSelectedClassId(loadedClasses[0].id);
     } catch { toast.error('Failed to load classes'); }
   }, [token, selectedClassId]);
 
   const fetchArms = useCallback(async () => {
     if (!token || !selectedClassId) return;
+    const requestId = ++armsRequestRef.current;
     try {
       const res = await api.get(`/classes/${selectedClassId}/arms`, token);
       if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
+      const data: Arm[] = (await res.json()).map((arm: Arm) => ({
+        ...arm,
+        id: String(arm.id),
+      }));
+      if (requestId !== armsRequestRef.current) return;
       setArms(data);
-      if (data.length > 0 && !selectedArmId) setSelectedArmId(data[0].id);
-      else if (data.length === 0) setSelectedArmId('');
-    } catch { toast.error('Failed to load arms'); }
-  }, [token, selectedClassId, selectedArmId]);
+      setSelectedArmId(current =>
+        data.some(arm => arm.id === current) ? current : data[0]?.id || '',
+      );
+    } catch {
+      if (requestId !== armsRequestRef.current) return;
+      setArms([]);
+      setSelectedArmId('');
+      toast.error('Failed to load arms');
+    }
+  }, [token, selectedClassId]);
 
   const fetchSubjects = useCallback(async () => {
     if (!token || !selectedArmId) return;
+    const requestId = ++subjectsRequestRef.current;
     try {
       const res = await api.get(`/arms/${selectedArmId}/subjects/list`, token);
       if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
+      const data: Subject[] = (await res.json()).map((subject: Subject) => ({
+        ...subject,
+        id: String(subject.id),
+      }));
+      if (requestId !== subjectsRequestRef.current) return;
       setSubjects(data);
-      if (data.length > 0 && !selectedSubjectId) setSelectedSubjectId(data[0].id);
-      else if (data.length === 0) setSelectedSubjectId('');
-    } catch { toast.error('Failed to load subjects'); }
-  }, [token, selectedArmId, selectedSubjectId]);
+      setSelectedSubjectId(current =>
+        data.some(subject => subject.id === current) ? current : data[0]?.id || '',
+      );
+    } catch {
+      if (requestId !== subjectsRequestRef.current) return;
+      setSubjects([]);
+      setSelectedSubjectId('');
+      toast.error('Failed to load subjects');
+    }
+  }, [token, selectedArmId]);
 
   const fetchStudents = useCallback(async () => {
     if (!token || !selectedArmId) return;
+    const requestId = ++studentsRequestRef.current;
     try {
       const res = await api.get(`/arms/${selectedArmId}/students`, token);
       if (!res.ok) throw new Error(await res.text());
-      const data = await res.json();
+      const data: Student[] = (await res.json()).map((student: Student) => ({
+        ...student,
+        id: String(student.id),
+      }));
+      if (requestId !== studentsRequestRef.current) return;
       setStudents(data);
-    } catch { toast.error('Failed to load students'); }
+    } catch {
+      if (requestId !== studentsRequestRef.current) return;
+      setStudents([]);
+      toast.error('Failed to load students');
+    }
   }, [token, selectedArmId]);
 
   // Scales for the selected class: its assigned grading scale group if it has
@@ -269,6 +309,8 @@ export default function AdminResults() {
 
   // When arm changes: fetch subjects, students, and history; also clear results/compiled
   useEffect(() => {
+    compileRequestRef.current++;
+    setLoadingCompiled(false);
     if (selectedArmId) {
       fetchSubjects();
       fetchStudents();
@@ -276,11 +318,19 @@ export default function AdminResults() {
       // Clear old results and compiled data immediately
       setResults([]);
       setCompiledData([]);
+    } else {
+      setSubjects([]);
+      setStudents([]);
+      setResults([]);
+      setCompiledData([]);
+      setLoading(false);
     }
   }, [selectedArmId, fetchSubjects, fetchStudents, fetchHistory]);
 
   // When subject, term, or academic year changes, clear results and compiled data
   useEffect(() => {
+    compileRequestRef.current++;
+    setLoadingCompiled(false);
     setResults([]);
     setCompiledData([]);
   }, [selectedSubjectId, selectedTerm, selectedAcademicYearId]);
@@ -324,25 +374,32 @@ export default function AdminResults() {
       toast.error('Please select an arm, term, and academic year');
       return;
     }
+    const requestId = ++compileRequestRef.current;
     setLoadingCompiled(true);
     setCompiledData([]); // clear old data
     setShowCompiled(true);
     try {
       const subjectsRes = await api.get(`/arms/${selectedArmId}/subjects/list`, token);
       if (!subjectsRes.ok) throw new Error(await subjectsRes.text());
-      const armSubjects: Subject[] = await subjectsRes.json();
+      const armSubjects: Subject[] = (await subjectsRes.json()).map((subject: Subject) => ({
+        ...subject,
+        id: String(subject.id),
+      }));
+      if (requestId !== compileRequestRef.current) return;
       if (armSubjects.length === 0) {
         toast.error('No subjects found for this arm');
-        setLoadingCompiled(false);
         return;
       }
 
       const studentsRes = await api.get(`/arms/${selectedArmId}/students`, token);
       if (!studentsRes.ok) throw new Error(await studentsRes.text());
-      const armStudents: Student[] = await studentsRes.json();
+      const armStudents: Student[] = (await studentsRes.json()).map((student: Student) => ({
+        ...student,
+        id: String(student.id),
+      }));
+      if (requestId !== compileRequestRef.current) return;
       if (armStudents.length === 0) {
         toast.error('No students in this arm');
-        setLoadingCompiled(false);
         return;
       }
 
@@ -350,11 +407,15 @@ export default function AdminResults() {
       for (const sub of armSubjects) {
         const url = `/results?armId=${selectedArmId}&subjectId=${sub.id}&term=${encodeURIComponent(selectedTerm)}&academicYearId=${selectedAcademicYearId}`;
         const res = await api.get(url, token);
-        if (!res.ok) continue;
+        if (!res.ok) throw new Error(await res.text());
         const subjectResults = await res.json() as ApiResult[];
+        if (requestId !== compileRequestRef.current) return;
         const studentScoreMap = new Map<string, number>();
         for (const sr of subjectResults) {
-          studentScoreMap.set(sr.studentId, sr.total);
+          const score = Number(sr.total);
+          if (Number.isFinite(score)) {
+            studentScoreMap.set(String(sr.studentId), score);
+          }
         }
         allSubjectResults.push({
           subjectId: sub.id,
@@ -368,7 +429,7 @@ export default function AdminResults() {
         let totalScore = 0;
         let subjectsWithScores = 0;
         for (const sub of allSubjectResults) {
-          const score = sub.results.get(student.id);
+          const score = sub.results.get(String(student.id));
           if (score !== undefined) {
             subjectsWithScores++;
             totalScore += score;
@@ -393,12 +454,15 @@ export default function AdminResults() {
 
       compiled.sort((a, b) => b.totalScore - a.totalScore);
       compiled.forEach((s, idx) => { s.position = idx + 1; });
+      if (requestId !== compileRequestRef.current) return;
       setCompiledData(compiled);
       toast.success('Results compiled successfully');
     } catch (err: any) {
-      toast.error(err.message || 'Failed to compile results');
+      if (requestId === compileRequestRef.current) {
+        toast.error(err.message || 'Failed to compile results');
+      }
     } finally {
-      setLoadingCompiled(false);
+      if (requestId === compileRequestRef.current) setLoadingCompiled(false);
     }
   };
 
@@ -708,13 +772,38 @@ export default function AdminResults() {
           {/* Class spans both columns on phones so long class names fit */}
           <div className="col-span-2 sm:col-span-1">
             <label className={`block text-sm font-medium ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'}`}>Class</label>
-            <select value={selectedClassId} onChange={e=>setSelectedClassId(e.target.value)} className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10' : 'bg-white/40 text-gray-900 border border-white/20'}`}>
+            <select value={selectedClassId} onChange={e=>{
+              armsRequestRef.current++;
+              subjectsRequestRef.current++;
+              studentsRequestRef.current++;
+              compileRequestRef.current++;
+              setSelectedClassId(e.target.value);
+              setSelectedArmId('');
+              setSelectedSubjectId('');
+              setArms([]);
+              setSubjects([]);
+              setStudents([]);
+              setResults([]);
+              setCompiledData([]);
+              setLoadingCompiled(false);
+            }} className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10' : 'bg-white/40 text-gray-900 border border-white/20'}`}>
               {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div>
             <label className={`block text-sm font-medium ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'}`}>Arm</label>
-            <select value={selectedArmId} onChange={e=>setSelectedArmId(e.target.value)} disabled={!selectedClassId} className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 disabled:opacity-50 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10 disabled:bg-gray-700' : 'bg-white/40 text-gray-900 border border-white/20 disabled:bg-gray-100'}`}>
+            <select value={selectedArmId} onChange={e=>{
+              subjectsRequestRef.current++;
+              studentsRequestRef.current++;
+              compileRequestRef.current++;
+              setSelectedArmId(e.target.value);
+              setSelectedSubjectId('');
+              setSubjects([]);
+              setStudents([]);
+              setResults([]);
+              setCompiledData([]);
+              setLoadingCompiled(false);
+            }} disabled={!selectedClassId} className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 disabled:opacity-50 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10 disabled:bg-gray-700' : 'bg-white/40 text-gray-900 border border-white/20 disabled:bg-gray-100'}`}>
               <option value="">Select arm</option>
               {arms.map(a => <option key={a.id} value={a.id}>{formatArm(a)}</option>)}
             </select>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTheme } from '../../contexts/ThemeContext';
 import { useAuth } from '../../contexts/AuthContext';
@@ -167,6 +167,13 @@ const fitReportCardsToA4 = (doc: Document) => {
     root.style.left = '0';
     root.style.margin = '0';
     root.style.transformOrigin = 'top left';
+  });
+
+  const layoutEvent = doc.createEvent('Event');
+  layoutEvent.initEvent('report-card:layout', false, false);
+  doc.defaultView?.dispatchEvent(layoutEvent);
+
+  roots.forEach(root => {
     const width = Math.max(root.scrollWidth, root.offsetWidth);
     const height = Math.max(root.scrollHeight, root.offsetHeight);
     const scale = Math.min(1, A4_WIDTH_PX / width, A4_HEIGHT_PX / height);
@@ -191,6 +198,7 @@ export default function AdminReports() {
 
   const [resultCards, setResultCards] = useState<StudentResultCard[]>([]);
   const [loading, setLoading] = useState(false);
+  const [armDataLoading, setArmDataLoading] = useState(false);
   const [selectedCard, setSelectedCard] = useState<StudentResultCard | null>(null);
   const [showModal, setShowModal] = useState(false);
   const [downloadingAll, setDownloadingAll] = useState(false);
@@ -202,6 +210,11 @@ export default function AdminReports() {
   );
   const [showDetailsEditor, setShowDetailsEditor] = useState(false);
   const [savingDetails, setSavingDetails] = useState(false);
+  const armFetchRequestRef = useRef(0);
+  const studentsFetchRequestRef = useRef(0);
+  const subjectsFetchRequestRef = useRef(0);
+  const armDataRequestRef = useRef(0);
+  const resultFetchRequestRef = useRef(0);
 
   // The backend resolves a class assignment first, then the school default.
   const [assignedTemplate, setAssignedTemplate] = useState<{ id: string; name: string; version: number } | null>(null);
@@ -263,20 +276,40 @@ export default function AdminReports() {
   }, [token, selectedClassId]);
 
   const fetchArms = useCallback(async () => {
-    if (!token || !selectedClassId) return;
+    const requestId = ++armFetchRequestRef.current;
+    if (!token || !selectedClassId) {
+      setArms([]);
+      setSelectedArmId('');
+      return;
+    }
+    setArms([]);
     try {
       const res = await api.get(`/classes/${selectedClassId}/arms`, token);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       const sanitised = data.map((a: any) => ({ ...a, id: String(a.id), letter: String(a.letter) }));
+      if (requestId !== armFetchRequestRef.current) return;
       setArms(sanitised);
-      if (sanitised.length > 0 && !selectedArmId) setSelectedArmId(sanitised[0].id);
-      else if (sanitised.length === 0) setSelectedArmId('');
-    } catch { toast.error('Failed to load arms'); }
-  }, [token, selectedClassId, selectedArmId]);
+      setSelectedArmId(current =>
+        sanitised.some((arm: Arm) => arm.id === current)
+          ? current
+          : sanitised[0]?.id || '',
+      );
+    } catch {
+      if (requestId !== armFetchRequestRef.current) return;
+      setArms([]);
+      setSelectedArmId('');
+      toast.error('Failed to load arms');
+    }
+  }, [token, selectedClassId]);
 
   const fetchStudents = useCallback(async () => {
-    if (!token || !selectedArmId) return;
+    const requestId = ++studentsFetchRequestRef.current;
+    if (!token || !selectedArmId) {
+      setStudents([]);
+      return;
+    }
+    setStudents([]);
     try {
       const res = await api.get(`/arms/${selectedArmId}/students`, token);
       if (!res.ok) throw new Error(await res.text());
@@ -286,36 +319,57 @@ export default function AdminReports() {
         name: String(s.name),
         admissionNumber: s.admissionNumber ? String(s.admissionNumber) : undefined,
       }));
+      if (requestId !== studentsFetchRequestRef.current) return;
       setStudents(sanitised);
-    } catch { toast.error('Failed to load students'); }
+    } catch {
+      if (requestId !== studentsFetchRequestRef.current) return;
+      setStudents([]);
+      toast.error('Failed to load students');
+    }
   }, [token, selectedArmId]);
 
   const fetchSubjects = useCallback(async () => {
-    if (!token || !selectedArmId) return;
+    const requestId = ++subjectsFetchRequestRef.current;
+    if (!token || !selectedArmId) {
+      setSubjects([]);
+      return;
+    }
+    setSubjects([]);
     try {
       const res = await api.get(`/arms/${selectedArmId}/subjects/list`, token);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       const sanitised = data.map((sub: any) => ({ id: String(sub.id), name: String(sub.name) }));
+      if (requestId !== subjectsFetchRequestRef.current) return;
       setSubjects(sanitised);
-    } catch { toast.error('Failed to load subjects'); }
+    } catch {
+      if (requestId !== subjectsFetchRequestRef.current) return;
+      setSubjects([]);
+      toast.error('Failed to load subjects');
+    }
   }, [token, selectedArmId]);
 
   // ========== Build result cards ==========
   const buildResultCards = useCallback(async () => {
+    const requestId = ++resultFetchRequestRef.current;
     if (!selectedArmId || !selectedTerm || !selectedAcademicYearId || students.length === 0 || subjects.length === 0) {
       setResultCards([]);
+      setLoading(false);
       return;
     }
+    setResultCards([]);
     setLoading(true);
     try {
       const subjectResultsMap = new Map<string, Map<string, { ca1: number; ca2: number; ca3: number; ca: number; exam: number; total: number; grade: string }>>();
+      let resultCount = 0;
 
       for (const sub of subjects) {
+        if (requestId !== resultFetchRequestRef.current) return;
         const url = `/results?armId=${selectedArmId}&subjectId=${sub.id}&term=${encodeURIComponent(selectedTerm)}&academicYearId=${selectedAcademicYearId}`;
         const res = await api.get(url, token);
-        if (!res.ok) continue;
+        if (!res.ok) throw new Error(await res.text());
         const results = (await res.json()) as ApiResult[];
+        resultCount += results.length;
         const studentMap = new Map<string, { ca1: number; ca2: number; ca3: number; ca: number; exam: number; total: number; grade: string }>();
         for (const r of results) {
           studentMap.set(r.studentId, {
@@ -381,19 +435,51 @@ export default function AdminReports() {
         };
       });
 
-      setResultCards(cards);
+      if (requestId === resultFetchRequestRef.current) {
+        setResultCards(resultCount > 0 ? cards : []);
+      }
     } catch (err: any) {
-      toast.error(err.message || 'Failed to load result cards');
+      if (requestId === resultFetchRequestRef.current) {
+        setResultCards([]);
+        toast.error(err.message || 'Failed to load result cards');
+      }
     } finally {
-      setLoading(false);
+      if (requestId === resultFetchRequestRef.current) setLoading(false);
     }
   }, [selectedArmId, selectedTerm, selectedAcademicYearId, students, subjects, token, computeGrade]);
 
   // ========== Effects ==========
   useEffect(() => { fetchClasses(); }, [fetchClasses]);
-  useEffect(() => { if (selectedClassId) fetchArms(); }, [selectedClassId, fetchArms]);
-  useEffect(() => { if (selectedArmId) { fetchStudents(); fetchSubjects(); } }, [selectedArmId, fetchStudents, fetchSubjects]);
-  useEffect(() => { if (students.length && subjects.length && selectedAcademicYearId) buildResultCards(); }, [students, subjects, buildResultCards, selectedAcademicYearId]);
+  useEffect(() => { fetchArms(); }, [fetchArms]);
+  useEffect(() => {
+    const requestId = ++armDataRequestRef.current;
+    resultFetchRequestRef.current += 1;
+    setResultCards([]);
+    if (!selectedArmId) {
+      setStudents([]);
+      setSubjects([]);
+      setArmDataLoading(false);
+      setLoading(false);
+      return;
+    }
+    setArmDataLoading(true);
+    Promise.all([fetchStudents(), fetchSubjects()]).finally(() => {
+      if (requestId === armDataRequestRef.current) setArmDataLoading(false);
+    });
+  }, [selectedArmId, fetchStudents, fetchSubjects]);
+  useEffect(() => {
+    if (armDataLoading) {
+      setLoading(true);
+      return;
+    }
+    if (!selectedArmId || !selectedAcademicYearId || !selectedTerm) {
+      resultFetchRequestRef.current += 1;
+      setResultCards([]);
+      setLoading(false);
+      return;
+    }
+    buildResultCards();
+  }, [armDataLoading, selectedArmId, selectedAcademicYearId, selectedTerm, buildResultCards]);
 
   useEffect(() => {
     if (academicYears.length > 0 && !selectedAcademicYearId) {
@@ -732,14 +818,37 @@ export default function AdminReports() {
         <div className="grid grid-cols-2 gap-3 sm:gap-6 sm:grid-cols-4 mb-6 sm:mb-8">
           <div>
             <label className={`block text-sm font-medium ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'}`}>Class</label>
-            <select value={selectedClassId} onChange={e => setSelectedClassId(e.target.value)}
+            <select value={selectedClassId} onChange={e => {
+              armFetchRequestRef.current += 1;
+              studentsFetchRequestRef.current += 1;
+              subjectsFetchRequestRef.current += 1;
+              armDataRequestRef.current += 1;
+              resultFetchRequestRef.current += 1;
+              setSelectedClassId(e.target.value);
+              setSelectedArmId('');
+              setArms([]);
+              setStudents([]);
+              setSubjects([]);
+              setResultCards([]);
+              setArmDataLoading(false);
+              setLoading(false);
+            }}
               className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10' : 'bg-white/40 text-gray-900 border border-white/20'}`}>
               {classes.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
             </select>
           </div>
           <div>
             <label className={`block text-sm font-medium ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'}`}>Arm</label>
-            <select value={selectedArmId} onChange={e => setSelectedArmId(e.target.value)} disabled={!selectedClassId}
+            <select value={selectedArmId} onChange={e => {
+              studentsFetchRequestRef.current += 1;
+              subjectsFetchRequestRef.current += 1;
+              armDataRequestRef.current += 1;
+              resultFetchRequestRef.current += 1;
+              setSelectedArmId(e.target.value);
+              setStudents([]);
+              setSubjects([]);
+              setResultCards([]);
+            }} disabled={!selectedClassId}
               className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 disabled:opacity-50 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10' : 'bg-white/40 text-gray-900 border border-white/20'}`}>
               <option value="">Select arm</option>
               {arms.map(a => <option key={a.id} value={a.id}>{formatArm(a)}</option>)}
@@ -747,7 +856,11 @@ export default function AdminReports() {
           </div>
           <div>
             <label className={`block text-sm font-medium ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'}`}>Academic Year</label>
-            <select value={selectedAcademicYearId} onChange={e => setSelectedAcademicYearId(e.target.value)}
+            <select value={selectedAcademicYearId} onChange={e => {
+              resultFetchRequestRef.current += 1;
+              setSelectedAcademicYearId(e.target.value);
+              setResultCards([]);
+            }}
               className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10' : 'bg-white/40 text-gray-900 border border-white/20'}`}>
               <option value="">Select year</option>
               {academicYears.map(y => <option key={y.id} value={y.id}>{y.name}</option>)}
@@ -755,7 +868,11 @@ export default function AdminReports() {
           </div>
           <div>
             <label className={`block text-sm font-medium ${theme === 'dark' ? 'text-gray-300' : 'text-gray-700'}`}>Term</label>
-            <select value={selectedTerm} onChange={e => setSelectedTerm(e.target.value)}
+            <select value={selectedTerm} onChange={e => {
+              resultFetchRequestRef.current += 1;
+              setSelectedTerm(e.target.value);
+              setResultCards([]);
+            }}
               className={`mt-1 w-full rounded-xl border-0 px-4 py-3 text-sm shadow-lg focus:ring-2 focus:ring-blue-500 ${theme === 'dark' ? 'bg-gray-800 text-white border border-white/10' : 'bg-white/40 text-gray-900 border border-white/20'}`}>
               {TERMS.map(t => <option key={t} value={t}>{t}</option>)}
             </select>
