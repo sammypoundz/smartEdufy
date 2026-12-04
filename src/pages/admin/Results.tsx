@@ -136,7 +136,7 @@ export default function AdminResults() {
     fetchGradingData(token).then(({ schoolScales, groups }) => {
       setSchoolScales(schoolScales);
       setGradingGroups(groups);
-    });
+    }).catch(() => toast.error('Failed to load grading scales'));
   }, [token]);
 
   // School info (logo + name) for the printable entry sheet letterhead
@@ -200,6 +200,18 @@ export default function AdminResults() {
     } catch { toast.error('Failed to load students'); }
   }, [token, selectedArmId]);
 
+  // Scales for the selected class: its assigned grading scale group if it has
+  // one, otherwise the school-wide (ungrouped) scales.
+  const effectiveGradingScales = useMemo(() => {
+    const selectedClass = classes.find(c => c.id === selectedClassId);
+    return resolveClassScales(selectedClass, schoolScales, gradingGroups);
+  }, [classes, selectedClassId, schoolScales, gradingGroups]);
+
+  const computeGrade = useCallback(
+    (score: number) => computeGradeWithScales(effectiveGradingScales, score),
+    [effectiveGradingScales]
+  );
+
   // Fetch subject-wise results (with academic year)
   const fetchResults = useCallback(async () => {
     // Guard: wait until we have all required data
@@ -226,7 +238,7 @@ export default function AdminResults() {
           ca: ex?.ca !== undefined ? ex.ca : null,
           exam: ex?.exam !== undefined ? ex.exam : null,
           total: ex?.total !== undefined ? ex.total : null,
-          grade: ex?.grade || '',
+          grade: ex ? computeGrade(ex.total) : '',
         };
       });
       setResults(combined);
@@ -236,7 +248,7 @@ export default function AdminResults() {
     } finally {
       setLoading(false);
     }
-  }, [token, selectedArmId, selectedSubjectId, selectedTerm, selectedAcademicYearId, students]);
+  }, [token, selectedArmId, selectedSubjectId, selectedTerm, selectedAcademicYearId, students, computeGrade]);
 
   const fetchHistory = useCallback(async () => {
     if (!token || !selectedArmId) return;
@@ -273,17 +285,19 @@ export default function AdminResults() {
     setCompiledData([]);
   }, [selectedSubjectId, selectedTerm, selectedAcademicYearId]);
 
-  // Scales for the selected class: its assigned grading scale group if it has
-  // one, otherwise the school-wide (ungrouped) scales.
-  const effectiveGradingScales = useMemo(() => {
-    const selectedClass = classes.find(c => c.id === selectedClassId);
-    return resolveClassScales(selectedClass, schoolScales, gradingGroups);
-  }, [classes, selectedClassId, schoolScales, gradingGroups]);
-
-  const computeGrade = useCallback(
-    (score: number) => computeGradeWithScales(effectiveGradingScales, score),
-    [effectiveGradingScales]
-  );
+  useEffect(() => {
+    setResults(current => {
+      let changed = false;
+      const updated = current.map(result => {
+        if (result.total === null) return result;
+        const grade = computeGrade(result.total);
+        if (grade === result.grade) return result;
+        changed = true;
+        return { ...result, grade };
+      });
+      return changed ? updated : current;
+    });
+  }, [computeGrade]);
 
   // Fetch results when all necessary data is ready
   useEffect(() => {

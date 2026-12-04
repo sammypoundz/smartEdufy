@@ -26,23 +26,18 @@ export async function fetchGradingData(token: string): Promise<{
   schoolScales: GradingScale[];
   groups: GradingScaleGroup[];
 }> {
-  let schoolScales: GradingScale[] = [];
-  let groups: GradingScaleGroup[] = [];
-
-  try {
-    const res = await api.get("/grading-scales", token);
-    if (res.ok) schoolScales = await res.json();
-  } catch {
-    /* fall through to empty */
+  const [scalesResponse, groupsResponse] = await Promise.all([
+    api.get("/grading-scales", token),
+    api.get("/grading-scale-groups", token),
+  ]);
+  if (!scalesResponse.ok || !groupsResponse.ok) {
+    throw new Error("Failed to fetch grading scales");
   }
 
-  try {
-    const res = await api.get("/grading-scale-groups", token);
-    if (res.ok) groups = await res.json();
-  } catch {
-    /* fall through to empty */
-  }
-
+  const [schoolScales, groups] = await Promise.all([
+    scalesResponse.json() as Promise<GradingScale[]>,
+    groupsResponse.json() as Promise<GradingScaleGroup[]>,
+  ]);
   return { schoolScales, groups };
 }
 

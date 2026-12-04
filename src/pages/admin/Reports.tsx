@@ -62,6 +62,24 @@ interface StudentResultCard {
   overallGrade: string;
 }
 
+interface ReportCardStudentDetails {
+  formTeacherName: string;
+  teacherRemark: string;
+  principalName: string;
+  principalRemark: string;
+  principalSignature: string;
+  nextTermBegins: string;
+}
+
+const EMPTY_REPORT_CARD_STUDENT_DETAILS: ReportCardStudentDetails = {
+  formTeacherName: '',
+  teacherRemark: '',
+  principalName: '',
+  principalRemark: '',
+  principalSignature: '',
+  nextTermBegins: '',
+};
+
 // Type for Excel rows – CA and Exam can be number or string (for empty cells)
 interface ExcelRow {
   Subject: string;
@@ -179,6 +197,11 @@ export default function AdminReports() {
   const [printingAll, setPrintingAll] = useState(false);
   const [downloadingSingle, setDownloadingSingle] = useState<string | null>(null);
   const [templatePreviewLoading, setTemplatePreviewLoading] = useState(false);
+  const [reportCardDetails, setReportCardDetails] = useState<ReportCardStudentDetails>(
+    EMPTY_REPORT_CARD_STUDENT_DETAILS,
+  );
+  const [showDetailsEditor, setShowDetailsEditor] = useState(false);
+  const [savingDetails, setSavingDetails] = useState(false);
 
   // The backend resolves a class assignment first, then the school default.
   const [assignedTemplate, setAssignedTemplate] = useState<{ id: string; name: string; version: number } | null>(null);
@@ -213,7 +236,7 @@ export default function AdminReports() {
     fetchGradingData(token).then(({ schoolScales, groups }) => {
       setSchoolScales(schoolScales);
       setGradingGroups(groups);
-    });
+    }).catch(() => toast.error('Failed to load grading scales'));
   }, [token]);
 
   const effectiveGradingScales = useMemo(() => {
@@ -535,24 +558,80 @@ export default function AdminReports() {
     setSelectedCard(card);
     setShowModal(true);
     setTemplateHtml(null);
+    setShowDetailsEditor(false);
+    setReportCardDetails(EMPTY_REPORT_CARD_STUDENT_DETAILS);
     if (!token) return;
     setTemplatePreviewLoading(true);
     try {
-      const res = await api.get(
-        `/report-cards/student/${card.studentId}/preview?academicSessionId=${encodeURIComponent(selectedAcademicYearId)}&term=${encodeURIComponent(selectedTerm)}`,
-        token,
-      );
-      if (!res.ok) throw new Error('Could not load the report-card template');
-      const data = await res.json();
-      if (typeof data.html !== 'string' || !data.html) {
+      const query = `academicSessionId=${encodeURIComponent(selectedAcademicYearId)}&term=${encodeURIComponent(selectedTerm)}`;
+      const [previewResponse, detailsResponse] = await Promise.all([
+        api.get(`/report-cards/student/${card.studentId}/preview?${query}`, token),
+        api.get(`/report-cards/student/${card.studentId}/details?${query}`, token),
+      ]);
+      if (!previewResponse.ok)
+        throw new Error('Could not load the report-card template');
+      if (!detailsResponse.ok)
+        throw new Error('Could not load this student’s report details');
+      const [previewData, detailsData] = await Promise.all([
+        previewResponse.json(),
+        detailsResponse.json(),
+      ]);
+      if (typeof previewData.html !== 'string' || !previewData.html) {
         throw new Error('No report-card template was returned');
       }
-      setTemplateHtml(data.html);
+      setTemplateHtml(previewData.html);
+      const savedDetails = detailsData.details as Partial<ReportCardStudentDetails> | null;
+      setReportCardDetails({
+        formTeacherName: savedDetails?.formTeacherName || '',
+        teacherRemark: savedDetails?.teacherRemark || '',
+        principalName: savedDetails?.principalName || '',
+        principalRemark: savedDetails?.principalRemark || '',
+        principalSignature: savedDetails?.principalSignature || '',
+        nextTermBegins: savedDetails?.nextTermBegins || '',
+      });
     } catch (err: any) {
       setTemplateHtml(null);
       toast.error(err.message || 'Could not load the report-card template');
     } finally {
       setTemplatePreviewLoading(false);
+    }
+  };
+
+  const saveReportCardDetails = async () => {
+    if (!selectedCard || !token) return;
+    setSavingDetails(true);
+    try {
+      const res = await api.put(
+        `/report-cards/student/${selectedCard.studentId}/details`,
+        {
+          academicSessionId: selectedAcademicYearId,
+          term: selectedTerm,
+          details: reportCardDetails,
+        },
+        token,
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || 'Could not save student report details');
+      }
+      const previewRes = await api.get(
+        `/report-cards/student/${selectedCard.studentId}/preview?academicSessionId=${encodeURIComponent(selectedAcademicYearId)}&term=${encodeURIComponent(selectedTerm)}`,
+        token,
+      );
+      if (!previewRes.ok)
+        throw new Error('Saved details, but could not refresh the preview');
+      const previewData = await previewRes.json();
+      setTemplateHtml(previewData.html);
+      setShowDetailsEditor(false);
+      toast.success('Student report details saved');
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : 'Could not save student report details',
+      );
+    } finally {
+      setSavingDetails(false);
     }
   };
 
@@ -746,6 +825,12 @@ export default function AdminReports() {
                 <div className="flex shrink-0 justify-between items-center p-6 border-b border-gray-200 dark:border-gray-700">
                   <h3 className={`text-xl font-bold ${theme === 'dark' ? 'text-white' : 'text-gray-900'}`}>Result Card - {selectedCard.studentName}</h3>
                   <div className="flex gap-2">
+                    <button
+                      onClick={() => setShowDetailsEditor((show) => !show)}
+                      className={`rounded-lg px-3 py-2 text-sm ${theme === 'dark' ? 'bg-violet-500/20 text-violet-300 hover:bg-violet-500/30' : 'bg-violet-100 text-violet-700 hover:bg-violet-200'}`}
+                    >
+                      {showDetailsEditor ? 'Hide student details' : 'Edit student details'}
+                    </button>
                     <button onClick={printModal} disabled={templatePreviewLoading} className={`p-2 rounded-lg transition-colors disabled:opacity-50 ${theme === 'dark' ? 'text-gray-400 hover:text-white hover:bg-white/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'}`} title="Print"><PrinterIcon className="h-5 w-5" /></button>
                     <button onClick={() => setShowModal(false)} className={`p-2 rounded-lg transition-colors ${theme === 'dark' ? 'text-gray-400 hover:text-white hover:bg-white/10' : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'}`}><XMarkIcon className="h-5 w-5" /></button>
                   </div>
@@ -756,6 +841,50 @@ export default function AdminReports() {
                       Template: {assignedTemplate.name} (v{assignedTemplate.version})
                     </span>
                   </div>
+                )}
+                {showDetailsEditor && (
+                  <section className={`shrink-0 border-b px-6 py-4 ${theme === 'dark' ? 'border-gray-700 bg-gray-800/60' : 'border-gray-200 bg-gray-50'}`}>
+                    <p className={`mb-3 text-xs ${theme === 'dark' ? 'text-gray-300' : 'text-gray-600'}`}>
+                      These details apply only to {selectedCard.studentName} for {selectedTerm}. Leave a field blank to use the template default; the form teacher is filled from the assigned class teacher when available.
+                    </p>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {([
+                        ['formTeacherName', 'Form Teacher'],
+                        ['teacherRemark', "Form Teacher's Remarks"],
+                        ['principalName', 'Principal'],
+                        ['principalRemark', "Principal's Remarks"],
+                        ['principalSignature', "Principal's Signature"],
+                        ['nextTermBegins', 'Next Term Begins'],
+                      ] as const).map(([field, label]) => (
+                        <label key={field} className={`block text-xs font-semibold ${theme === 'dark' ? 'text-gray-200' : 'text-gray-700'}`}>
+                          {label}
+                          {field === 'teacherRemark' || field === 'principalRemark' ? (
+                            <textarea
+                              rows={2}
+                              value={reportCardDetails[field]}
+                              onChange={(event) => setReportCardDetails((current) => ({ ...current, [field]: event.target.value }))}
+                              className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal ${theme === 'dark' ? 'border-gray-600 bg-gray-900 text-white' : 'border-gray-300 bg-white text-gray-900'}`}
+                            />
+                          ) : (
+                            <input
+                              value={reportCardDetails[field]}
+                              onChange={(event) => setReportCardDetails((current) => ({ ...current, [field]: event.target.value }))}
+                              className={`mt-1 w-full rounded-lg border px-3 py-2 text-sm font-normal ${theme === 'dark' ? 'border-gray-600 bg-gray-900 text-white' : 'border-gray-300 bg-white text-gray-900'}`}
+                            />
+                          )}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mt-3 flex justify-end">
+                      <button
+                        onClick={saveReportCardDetails}
+                        disabled={savingDetails || templatePreviewLoading}
+                        className="rounded-lg bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-50"
+                      >
+                        {savingDetails ? 'Saving…' : 'Save student details'}
+                      </button>
+                    </div>
+                  </section>
                 )}
                 {templatePreviewLoading ? (
                   <div className="flex min-h-0 flex-1 items-center justify-center text-sm text-gray-500">

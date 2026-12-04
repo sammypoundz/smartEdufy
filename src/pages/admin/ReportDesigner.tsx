@@ -61,8 +61,63 @@ interface TemplateSummary {
 interface TemplateFull extends TemplateSummary {
   htmlTemplate?: string | null;
   cssTemplate?: string | null;
+  reportCardDefaults?: string | null;
   pageConfigurations?: string | null;
   generationError?: string | null;
+}
+
+interface ReportCardDefaults {
+  formTeacherName: string;
+  teacherRemark: string;
+  principalName: string;
+  principalRemark: string;
+  principalSignature: string;
+  nextTermBegins: string;
+}
+
+function normalizeReportCardDefaults(value: unknown): ReportCardDefaults {
+  const defaults =
+    value && typeof value === "object"
+      ? (value as Record<string, unknown>)
+      : {};
+  return {
+    formTeacherName:
+      typeof defaults.formTeacherName === "string" ? defaults.formTeacherName : "",
+    teacherRemark:
+      typeof defaults.teacherRemark === "string" ? defaults.teacherRemark : "",
+    principalName:
+      typeof defaults.principalName === "string" ? defaults.principalName : "",
+    principalRemark:
+      typeof defaults.principalRemark === "string" ? defaults.principalRemark : "",
+    principalSignature:
+      typeof defaults.principalSignature === "string"
+        ? defaults.principalSignature
+        : "",
+    nextTermBegins:
+      typeof defaults.nextTermBegins === "string" ? defaults.nextTermBegins : "",
+  };
+}
+
+const EMPTY_REPORT_CARD_DEFAULTS: ReportCardDefaults = {
+  formTeacherName: "",
+  teacherRemark: "",
+  principalName: "",
+  principalRemark: "",
+  principalSignature: "",
+  nextTermBegins: "",
+};
+
+const DEFAULT_STUDENT_AVATAR =
+  "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxMjAiIGhlaWdodD0iMTIwIiB2aWV3Qm94PSIwIDAgMTIwIDEyMCI+PHJlY3Qgd2lkdGg9IjEyMCIgaGVpZ2h0PSIxMjAiIGZpbGw9IiNmM2Y0ZjYiLz48Y2lyY2xlIGN4PSI2MCIgY3k9IjQzIiByPSIyMiIgZmlsbD0iIzljYTNhZiIvPjxwYXRoIGQ9Ik0xOCAxMTJjNC0yNyAyMC00MyA0Mi00M3MzOCAxNiA0MiA0MyIgZmlsbD0iIzljYTNhZiIvPjwvc3ZnPg==";
+
+interface TemplateAssignment {
+  id: string;
+  templateId: string;
+  classIds: string[];
+  academicSessionId: string;
+  term: string | null;
+  assignmentType: "ALL_TERMS" | "SPECIFIC_TERM";
+  isActive: boolean;
 }
 
 interface ClassRow {
@@ -77,7 +132,7 @@ interface YearRow {
   terms?: { id: string; name: string }[];
 }
 
-type View = "dashboard" | "upload" | "generating" | "compare" | "assign" | "editor";
+type View = "dashboard" | "upload" | "generating" | "compare" | "assign" | "assignments" | "editor";
 
 const STATUS_STYLES: Record<string, { label: string; cls: string }> = {
   DRAFT: {
@@ -165,14 +220,17 @@ export default function ReportDesigner() {
   const [assignmentType, setAssignmentType] = useState<
     "ALL_TERMS" | "SPECIFIC_TERM"
   >("ALL_TERMS");
-  const [existingAssignments, setExistingAssignments] = useState<any[]>([]);
+  const [existingAssignments, setExistingAssignments] = useState<TemplateAssignment[]>([]);
+  const [editingAssignmentId, setEditingAssignmentId] = useState<string | null>(null);
+  const [assignmentsLoading, setAssignmentsLoading] = useState(false);
   // editor view state
   const [editorHtml, setEditorHtml] = useState("");
   const [editorCss, setEditorCss] = useState("");
+  const [reportCardDefaults, setReportCardDefaults] = useState<ReportCardDefaults>(EMPTY_REPORT_CARD_DEFAULTS);
   const [editorPreview, setEditorPreview] = useState("");
   const [editorBusy, setEditorBusy] = useState(false);
   const [creatingDefault, setCreatingDefault] = useState(false);
-  const [editorTab, setEditorTab] = useState<"elements" | "layouts" | "design" | "layers">("elements");
+  const [editorTab, setEditorTab] = useState<"elements" | "layouts" | "design" | "layers" | "data">("elements");
   const [editorZoom, setEditorZoom] = useState(72);
   const [editorDirty, setEditorDirty] = useState(false);
   const [editorPreviewMode, setEditorPreviewMode] = useState(false);
@@ -421,7 +479,6 @@ export default function ReportDesigner() {
       setActive(updated);
       toast.success("Template approved — you can now assign it to classes");
       setView("assign");
-      loadAssignData();
     } catch (e: any) {
       toast.error(e.message || "Approval failed");
     } finally {
@@ -429,32 +486,71 @@ export default function ReportDesigner() {
     }
   };
 
-  const loadAssignData = async () => {
+  const loadAssignData = useCallback(async () => {
+    setAssignmentsLoading(true);
     try {
       const [clsRes, yrRes, asgRes] = await Promise.all([
         api.get("/classes"),
         api.get("/academic-years"),
         api.get("/report-template-assignments"),
       ]);
-      if (clsRes.ok) setClasses(await clsRes.json());
-      if (yrRes.ok) {
-        const yrs: YearRow[] = await yrRes.json();
-        setYears(yrs);
-        const activeYr = yrs.find((y) => y.isActive) || yrs[0];
-        if (activeYr) {
-          setSessionId(activeYr.id);
-          setTerm(activeYr.terms?.[0]?.name || "");
-        }
+      if (!clsRes.ok || !yrRes.ok || !asgRes.ok)
+        throw new Error("Could not load class assignments");
+      const [classRows, yearRows, assignments] = await Promise.all([
+        clsRes.json(),
+        yrRes.json(),
+        asgRes.json(),
+      ]);
+      const yrs: YearRow[] = yearRows;
+      setClasses(classRows);
+      setYears(yrs);
+      setExistingAssignments(assignments);
+      const activeYr = yrs.find((y) => y.isActive) || yrs[0];
+      if (activeYr) {
+        setSessionId((current) => current || activeYr.id);
+        setTerm((current) => current || activeYr.terms?.[0]?.name || "");
       }
-      if (asgRes.ok) setExistingAssignments(await asgRes.json());
-    } catch {
-      /* selectors stay empty; user can retry via assign view */
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not load class assignments",
+      );
+    } finally {
+      setAssignmentsLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    if (view === "assign") loadAssignData(); /* eslint-disable-next-line */
-  }, [view]);
+    if (view === "assign" || view === "assignments") void loadAssignData();
+  }, [view, loadAssignData]);
+
+  const openAssignmentEditor = async (assignment: TemplateAssignment) => {
+    setBusy(`edit-assignment:${assignment.id}`);
+    try {
+      const res = await api.get(`/report-templates/${assignment.templateId}`);
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || "Could not load the assigned template");
+      }
+      const template: TemplateFull = await res.json();
+      if (template.status !== "APPROVED")
+        throw new Error("Only approved templates can be assigned");
+      setActive(template);
+      setEditingAssignmentId(assignment.id);
+      setSelectedClasses(assignment.classIds);
+      setSessionId(assignment.academicSessionId);
+      setTerm(assignment.term || "");
+      setAssignmentType(assignment.assignmentType);
+      setView("assign");
+    } catch (error: unknown) {
+      toast.error(
+        error instanceof Error ? error.message : "Could not open assignment",
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const doAssign = async () => {
     if (!active) return;
@@ -472,24 +568,39 @@ export default function ReportDesigner() {
     }
     setBusy("assign");
     try {
-      const res = await api.post(`/report-templates/${active.id}/assign`, {
+      const assignmentPayload = {
         classIds: selectedClasses,
         academicSessionId: sessionId,
         term: assignmentType === "SPECIFIC_TERM" ? term : undefined,
         assignmentType,
-      });
+      };
+      const res = editingAssignmentId
+        ? await api.put(
+            `/report-template-assignments/${editingAssignmentId}`,
+            assignmentPayload,
+          )
+        : await api.post(
+            `/report-templates/${active.id}/assign`,
+            assignmentPayload,
+          );
       if (!res.ok) {
         const data = await res.json().catch(() => null);
-        throw new Error((data as any)?.error || "Assignment failed");
+        throw new Error(
+          (data as any)?.error ||
+            (editingAssignmentId ? "Assignment update failed" : "Assignment failed"),
+        );
       }
       toast.success(
-        `Template assigned to ${selectedClasses.length} class${
-          selectedClasses.length > 1 ? "es" : ""
-        }`,
+        editingAssignmentId
+          ? "Class assignment updated"
+          : `Template assigned to ${selectedClasses.length} class${
+              selectedClasses.length > 1 ? "es" : ""
+            }`,
       );
       setSelectedClasses([]);
+      setEditingAssignmentId(null);
       loadTemplates();
-      setView("dashboard");
+      setView("assignments");
     } catch (e: any) {
       toast.error(e.message || "Assignment failed");
     } finally {
@@ -579,7 +690,8 @@ export default function ReportDesigner() {
   <div class="rc">
     <div class="rc-header">
       <div class="rc-logo">
-        <img src="{{school.logoUrl}}" alt="{{school.name}} logo" />
+        <img src="{{school.logoUrl}}" alt="" />
+        <div class="rc-logo-placeholder">SCHOOL<br>LOGO</div>
       </div>
       <div class="rc-school">
         <h1>{{school.name}}</h1>
@@ -587,7 +699,7 @@ export default function ReportDesigner() {
         <p>SABUWAR TAKUR, DUTSE, JIGAWA STATE</p>
         <h2>{{term.name}} Report</h2>
       </div>
-      <div class="rc-photo"><span>◯</span></div>
+      <div class="rc-photo"><img src="{{student.photoUrl}}" alt="Student profile" /></div>
     </div>
     <div class="rc-stats">
       <div class="rc-stats-main">
@@ -633,10 +745,10 @@ export default function ReportDesigner() {
       </tbody></table>
       <div class="rc-scale"><h3>SCALE</h3><p><b>A</b> - Excellent Degree of Observable Trait</p><p><b>B</b> - Good Level of Observable Trait</p><p><b>C</b> - Fair but Acceptable Level of Observable Trait</p><p><b>D</b> - Poor Level of Observable Trait</p><p><b>E</b> - No Observable Trait</p></div>
     </div>
-    <div class="rc-remark"><b>Form Teacher:</b> {{remarks.teacher}}</div>
-    <div class="rc-remark"><b>Form Teacher's Remarks:</b> You can do better than this, don't panic.</div>
-    <div class="rc-remark"><b>Principal:</b> GODSWILL UCHE CHIRA<br><b>Principal's Remarks:</b> Your Performance needs improvement, Sit Up!</div>
-    <div class="rc-signature"><b>Principal's Signature:</b><span>✍</span></div>
+    <div class="rc-remark"><b>Form Teacher:</b> {{remarks.teacherName}}</div>
+    <div class="rc-remark"><b>Form Teacher's Remarks:</b> {{remarks.teacher}}</div>
+    <div class="rc-remark"><b>Principal:</b> {{remarks.principalName}}<br><b>Principal's Remarks:</b> {{remarks.principal}}</div>
+    <div class="rc-signature"><b>Principal's Signature:</b><span>{{signatures.principal}}</span></div>
     <div class="rc-resumption"><b>Next Term Begins:</b> {{term.nextTermBegins}}</div>
   </div>`;
     const demoCss = `
@@ -647,8 +759,12 @@ export default function ReportDesigner() {
   .rc-logo { height: 100%; display: grid; place-items: center; }
   .rc-logo img { max-width: 100px; max-height: 100px; object-fit: contain; }
   .rc-logo img[src=""] { display: none; }
+  .rc-logo-placeholder { display: none; width: 82px; height: 82px; border: 3px solid #03a9df; place-items: center; text-align: center; color: #03a9df; font-size: 9px; font-weight: 800; }
+  .rc-logo img[src=""] + .rc-logo-placeholder { display: grid; }
   .rc-school { text-align: center; line-height: 1.15; }.rc-school h1 { margin: 0; color: #00a8dc; font-size: 25px; }.rc-school p { margin: 3px 0; font-size: 10px; }.rc-school h2 { margin: 7px 0 0; color: #ec407a; font-size: 17px; }
-  .rc-photo { width: 52px; height: 62px; justify-self: end; margin-right: 18px; border: 1px solid #e5e7eb; display: grid; place-items: center; color: #9ca3af; font-size: 38px; }
+  .rc-photo { width: 64px; height: 70px; justify-self: end; margin-right: 14px; border: 1px solid #d1d5db; border-radius: 4px; display: grid; place-items: center; overflow: hidden; color: #9ca3af; }
+  .rc-photo img { width: 100%; height: 100%; object-fit: cover; }
+  .rc-photo img[src=""] { display: none; }
   .rc-stats { display: grid; grid-template-columns: 1.35fr 1.35fr 1fr; border: 1px solid #d1d5db; min-height: 118px; }
   .rc-stats-main,.rc-stats-result { display: grid; align-content: center; gap: 6px; padding: 8px 12px; }.rc-stats-main div,.rc-stats-result div { display: flex; gap: 5px; }.rc-stats-main span,.rc-stats-result span { color: #4b5563; }
   .rc-attendance { height: 48px; display: grid; grid-template-columns: 1fr 1fr 1fr; align-items: center; border: 1px solid #d1d5db; border-top: 0; padding: 0 12px; }.rc-attendance span { justify-self: end; }
@@ -662,6 +778,16 @@ export default function ReportDesigner() {
   .rc-signature { min-height: 58px; }.rc-signature span { margin-left: 170px; color: #a7a7a7; font-size: 38px; }.rc-resumption { min-height: 42px; border-top: 0; border-bottom: 1px solid #d1d5db; }`;
     let html = t.htmlTemplate?.trim() ? t.htmlTemplate : demoHtml;
     let css = t.cssTemplate?.trim() ? t.cssTemplate : demoCss;
+    let defaults = { ...EMPTY_REPORT_CARD_DEFAULTS };
+    try {
+      defaults = normalizeReportCardDefaults(
+        t.reportCardDefaults ? JSON.parse(t.reportCardDefaults) : {},
+      );
+    } catch (error) {
+      console.error("Could not read report-card defaults", error);
+      toast.error("Saved report-card defaults are invalid; reset them in the Data tab.");
+    }
+    setReportCardDefaults(defaults);
     setEditorHtml(html);
     setEditorCss(css);
     setEditorPreview("");
@@ -692,6 +818,10 @@ export default function ReportDesigner() {
         ) {
           html = parsed.html;
           css = parsed.css;
+          if (parsed.reportCardDefaults) {
+            defaults = normalizeReportCardDefaults(parsed.reportCardDefaults);
+            setReportCardDefaults(defaults);
+          }
           setEditorHtml(html);
           setEditorCss(css);
           setEditorDirty(true);
@@ -738,12 +868,13 @@ export default function ReportDesigner() {
           templateVersion: active.version,
           html: editorHtml,
           css: editorCss,
+          reportCardDefaults,
         }),
       );
       setEditorDirty(false);
     }, 900);
     return () => window.clearTimeout(timer);
-  }, [editorHtml, editorCss, active, view]);
+  }, [editorHtml, editorCss, reportCardDefaults, active, view]);
 
   /** Live client-side preview of the editor content (sample data bound). */
   const runEditorPreview = useCallback((htmlOverride?: string, cssOverride?: string) => {
@@ -757,9 +888,9 @@ export default function ReportDesigner() {
     const interactiveHtml = sourceDocument.body.innerHTML;
     const sample: Record<string, any> = {
       school: { name: schoolBranding.name || "Your School", logoUrl: schoolBranding.logoUrl, address: "SABUWAR TAKUR, DUTSE, JIGAWA STATE", phone: "", email: "" },
-      student: { name: "HASSAN HAMZA ALIU", admissionNumber: "GLS/0146", photoUrl: "", gender: "Male", className: "JSS 2", armName: "Transformers" },
+      student: { name: "HASSAN HAMZA ALIU", admissionNumber: "GLS/0146", photoUrl: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'%3E%3Crect width='120' height='120' fill='%23f3f4f6'/%3E%3Ccircle cx='60' cy='43' r='22' fill='%239ca3af'/%3E%3Cpath d='M18 112c4-27 20-43 42-43s38 16 42 43' fill='%239ca3af'/%3E%3C/svg%3E", gender: "Male", className: "JSS 2", armName: "Transformers" },
       session: { year: "2026-2027" },
-      term: { name: "First Term", nextTermBegins: "2026-12-27" },
+      term: { name: "First Term", nextTermBegins: reportCardDefaults.nextTermBegins },
       attendance: { present: 0, absent: 0, total: 0, percentage: "0%" },
       results: {
         rows: [
@@ -767,9 +898,16 @@ export default function ReportDesigner() {
         ],
         subjectCount: 1, totalScore: "15", average: "15", overallGrade: "F9", position: "9th", studentCount: "25",
       },
-      remarks: { teacher: "A hardworking and diligent student. Keep it up.", principal: "An excellent result. Promoted to the next class." },
+      remarks: {
+        teacherName: reportCardDefaults.formTeacherName || "Sample Form Teacher",
+        teacher: reportCardDefaults.teacherRemark,
+        principalName: reportCardDefaults.principalName,
+        principal: reportCardDefaults.principalRemark,
+      },
+      signatures: { teacher: "", principal: reportCardDefaults.principalSignature, stamp: "" },
       generated: { date: new Date().toLocaleDateString("en-GB") },
     };
+    sample.student.photoUrl = DEFAULT_STUDENT_AVATAR;
     const bindSimple = (html: string, data: any) =>
       html.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m: string, k: string) => {
         const parts = k.split(".");
@@ -792,7 +930,7 @@ export default function ReportDesigner() {
       finalHtml = bound.replace(tbodyRe, `<tbody>${cloned}</tbody>`);
     }
     setEditorPreview(`<!DOCTYPE html><html><head><meta charset="utf-8"><style>${sourceCss}\n[data-editor-section-id] { cursor: pointer; }\n[data-editor-section-id]:hover { outline: 2px solid #60a5fa; outline-offset: -2px; }\n</style></head><body>${finalHtml}</body></html>`);
-  }, [editorHtml, editorCss, schoolBranding]);
+  }, [editorHtml, editorCss, schoolBranding, reportCardDefaults]);
 
   useEffect(() => {
     if (view === "editor" && editorHtml) runEditorPreview(editorHtml, editorCss);
@@ -1008,6 +1146,7 @@ export default function ReportDesigner() {
       const res = await api.put(`/report-templates/${active.id}/editor`, {
         htmlTemplate: editorHtml,
         cssTemplate: editorCss,
+        reportCardDefaults,
       });
       if (!res.ok) {
         const data = await res.json().catch(() => null);
@@ -1025,6 +1164,15 @@ export default function ReportDesigner() {
       setEditorBusy(false);
     }
   };
+
+  const updateReportCardDefault = (
+    field: keyof ReportCardDefaults,
+    value: string,
+  ) => {
+    setReportCardDefaults((current) => ({ ...current, [field]: value }));
+    setEditorDirty(true);
+  };
+
   // ------------------------------------------------------------ render helpers
 
   const card = "rounded-2xl border shadow-sm";
@@ -1127,6 +1275,25 @@ export default function ReportDesigner() {
         </span>
         <span className={`text-sm font-semibold text-cyan-600 dark:text-cyan-400`}>
           {creatingDefault ? "Creating..." : "Create / Open"}
+        </span>
+      </button>
+
+      <button
+        onClick={() => setView("assignments")}
+        className={`w-full flex items-center gap-4 p-5 ${card} ${cardCls} text-left hover:shadow-md transition-all`}
+      >
+        <span className="p-3 rounded-2xl bg-gradient-to-br from-indigo-600 to-blue-500 shadow-md">
+          <UserGroupIcon className="h-6 w-6 text-white" />
+        </span>
+        <span className="flex-1">
+          <span className="block font-bold">View and manage class assignments</span>
+          <span className={`text-sm ${muted}`}>
+            See which report template each class uses and edit its session,
+            term, or class list.
+          </span>
+        </span>
+        <span className="text-sm font-semibold text-indigo-600 dark:text-indigo-400">
+          Manage →
         </span>
       </button>
 
@@ -1443,11 +1610,12 @@ export default function ReportDesigner() {
       "Academic table", "Performance summary", "Attendance", "Teacher remarks",
       "Custom text", "Divider",
     ];
-    const tabs: { id: "elements" | "layouts" | "design" | "layers"; label: string }[] = [
+    const tabs: { id: "elements" | "layouts" | "design" | "layers" | "data"; label: string }[] = [
       { id: "elements", label: "Elements" },
       { id: "layouts", label: "Layouts" },
       { id: "design", label: "Design" },
       { id: "layers", label: "Layers" },
+      { id: "data", label: "Data" },
     ];
 
     return (
@@ -1486,7 +1654,7 @@ export default function ReportDesigner() {
 
         <div className="h-[calc(100%-64px)] grid grid-cols-[220px_minmax(0,1fr)_250px] xl:grid-cols-[260px_minmax(0,1fr)_280px]">
           <aside className="border-r border-gray-200 dark:border-gray-800 bg-white dark:bg-gray-950 overflow-hidden">
-            <div className="grid grid-cols-4 border-b border-gray-200 dark:border-gray-800">
+            <div className="grid grid-cols-5 border-b border-gray-200 dark:border-gray-800">
               {tabs.map((tab) => (
                 <button key={tab.id} onClick={() => setEditorTab(tab.id)} className={`py-3 text-[10px] xl:text-xs font-semibold border-b-2 ${editorTab === tab.id ? "border-blue-600 text-blue-600" : "border-transparent text-gray-500"}`}>
                   {tab.label}
@@ -1546,6 +1714,50 @@ export default function ReportDesigner() {
                 <div className="space-y-1">
                   {["Report header", "Student information", "Academic session", "Academic results table", "Performance summary", "Remarks", "Footer"].map((layer, index) => (
                     <button key={layer} onClick={() => setEditorTab("elements")} className="w-full flex items-center gap-2 rounded-lg px-2 py-2 text-xs hover:bg-gray-100 dark:hover:bg-gray-800"><span className="text-gray-400">{index + 1}</span><span className="flex-1 text-left">{layer}</span></button>
+                  ))}
+                </div>
+              )}
+              {editorTab === "data" && (
+                <div className="space-y-3">
+                  <p className={`text-[11px] leading-relaxed ${muted}`}>
+                    Editable defaults used on generated report cards. A class's
+                    assigned form teacher is filled automatically when available.
+                  </p>
+                  {([
+                    ["formTeacherName", "Form teacher name", "Fallback when no class teacher is assigned"],
+                    ["teacherRemark", "Form teacher's remarks", "Default comment"],
+                    ["principalName", "Principal's name", "School/template default"],
+                    ["principalRemark", "Principal's remarks", "Default comment"],
+                    ["principalSignature", "Principal's signature", "Text or signature mark"],
+                    ["nextTermBegins", "Next term begins", "Date or display text"],
+                  ] as const).map(([field, label, placeholder]) => (
+                    <label key={field} className="block text-xs font-semibold">
+                      {label}
+                      {field === "teacherRemark" || field === "principalRemark" ? (
+                        <textarea
+                          rows={3}
+                          value={reportCardDefaults[field]}
+                          placeholder={placeholder}
+                          onChange={(event) =>
+                            updateReportCardDefault(field, event.target.value)
+                          }
+                          className={`mt-1.5 w-full rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-normal ${
+                            dark ? "bg-gray-900 text-white" : "bg-white text-gray-900"
+                          }`}
+                        />
+                      ) : (
+                        <input
+                          value={reportCardDefaults[field]}
+                          placeholder={placeholder}
+                          onChange={(event) =>
+                            updateReportCardDefault(field, event.target.value)
+                          }
+                          className={`mt-1.5 w-full rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-normal ${
+                            dark ? "bg-gray-900 text-white" : "bg-white text-gray-900"
+                          }`}
+                        />
+                      )}
+                    </label>
                   ))}
                 </div>
               )}
@@ -1952,13 +2164,98 @@ export default function ReportDesigner() {
     </div>
   );
 
+  const renderAssignments = () => (
+    <div className={`p-5 sm:p-6 ${card} ${cardCls}`}>
+      <div className="flex items-start justify-between gap-4 mb-5">
+        <div>
+          <h2 className="text-xl font-bold">Class template assignments</h2>
+          <p className={`text-sm mt-1 ${muted}`}>
+            View or edit the report template assigned to each class.
+          </p>
+        </div>
+        <button
+          onClick={() => {
+            setEditingAssignmentId(null);
+            setSelectedClasses([]);
+            setSessionId("");
+            setTerm("");
+            setAssignmentType("ALL_TERMS");
+            setView("dashboard");
+          }}
+          className={btnGhost}
+        >
+          Done
+        </button>
+      </div>
+
+      {assignmentsLoading ? (
+        <div className="flex justify-center py-10">
+          <div className="h-8 w-8 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
+        </div>
+      ) : existingAssignments.length === 0 ? (
+        <div className={`rounded-xl border border-dashed p-8 text-center ${muted}`}>
+          No class assignments yet. Assign an approved template to get started.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {existingAssignments.map((assignment) => {
+            const template = templates.find((item) => item.id === assignment.templateId);
+            const year = years.find((item) => item.id === assignment.academicSessionId);
+            const assignedClassNames = assignment.classIds
+              .map((classId) => classes.find((item) => item.id === classId)?.name || "Unknown class")
+              .join(", ");
+            return (
+              <div
+                key={assignment.id}
+                className="flex flex-col sm:flex-row sm:items-center gap-3 rounded-xl border border-gray-200 dark:border-gray-700 p-4"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <p className="font-semibold truncate">
+                      {template?.name || "Template unavailable"}
+                    </p>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        assignment.isActive
+                          ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300"
+                          : "bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-400"
+                      }`}
+                    >
+                      {assignment.isActive ? "Active" : "Inactive"}
+                    </span>
+                  </div>
+                  <p className={`mt-1 text-xs ${muted}`}>
+                    {assignedClassNames || "No classes"} · {year?.name || "Unknown session"} ·{" "}
+                    {assignment.assignmentType === "SPECIFIC_TERM"
+                      ? assignment.term || "Specific term"
+                      : "All terms"}
+                  </p>
+                </div>
+                <button
+                  onClick={() => openAssignmentEditor(assignment)}
+                  disabled={
+                    busy === `edit-assignment:${assignment.id}` ||
+                    template?.status !== "APPROVED"
+                  }
+                  className={btnGhost}
+                >
+                  {busy === `edit-assignment:${assignment.id}` ? "Opening…" : "Edit assignment"}
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   // =========================== ASSIGN ===========================
   const renderAssign = () => {
     const year = years.find((y) => y.id === sessionId);
     const conflicting = new Set(
       existingAssignments
         .filter(
-          (a: any) =>
+          (a) =>
             a.isActive &&
             a.templateId !== active?.id &&
             a.academicSessionId === sessionId &&
@@ -1966,13 +2263,13 @@ export default function ReportDesigner() {
               ? a.assignmentType === "ALL_TERMS" || !a.term
               : a.term === term),
         )
-        .flatMap((a: any) => a.classIds || []),
+        .flatMap((a) => a.classIds),
     );
     return (
       <div className={`max-w-3xl mx-auto p-6 ${card} ${cardCls}`}>
         <h2 className="text-xl font-bold flex items-center gap-2">
-          <UserGroupIcon className="h-6 w-6 text-indigo-500" /> Assign "
-          {active?.name}"
+          <UserGroupIcon className="h-6 w-6 text-indigo-500" />
+          {editingAssignmentId ? "Edit assignment" : "Assign"} "{active?.name}"
         </h2>
         <p className={`text-sm mt-1 ${muted}`}>
           Every student in an assigned class gets their report card rendered in
@@ -2009,7 +2306,11 @@ export default function ReportDesigner() {
             </label>
             <select
               value={assignmentType}
-              onChange={(e) => setAssignmentType(e.target.value as any)}
+              onChange={(e) =>
+                setAssignmentType(
+                  e.target.value as "ALL_TERMS" | "SPECIFIC_TERM",
+                )
+              }
               className={`w-full rounded-xl border-0 px-4 py-3 ring-1 ring-gray-200 dark:ring-gray-700 ${
                 dark ? "bg-gray-800 text-white" : "bg-white"
               }`}
@@ -2048,19 +2349,23 @@ export default function ReportDesigner() {
             return (
               <button
                 key={c.id}
-                onClick={() =>
-                  conflict
-                    ? toast.error(
-                        `${c.name} already has a template for this ${
-                          assignmentType === "SPECIFIC_TERM"
-                            ? "term"
-                            : "session"
-                        }`,
-                      )
-                    : setSelectedClasses((s) =>
-                        sel ? s.filter((x) => x !== c.id) : [...s, c.id],
-                      )
-                }
+                onClick={() => {
+                  if (sel) {
+                    setSelectedClasses((selected) =>
+                      selected.filter((classId) => classId !== c.id),
+                    );
+                  } else if (conflict) {
+                    toast.error(
+                      `${c.name} already has a template for this ${
+                        assignmentType === "SPECIFIC_TERM"
+                          ? "term"
+                          : "session"
+                      }`,
+                    );
+                  } else {
+                    setSelectedClasses((selected) => [...selected, c.id]);
+                  }
+                }}
                 className={`relative p-3 rounded-xl border text-left text-sm transition-all ${
                   sel
                     ? "border-blue-500 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-semibold"
@@ -2086,7 +2391,14 @@ export default function ReportDesigner() {
         </div>
 
         <div className="mt-6 flex justify-end gap-3">
-          <button onClick={() => setView("dashboard")} className={btnGhost}>
+          <button
+            onClick={() => {
+              setEditingAssignmentId(null);
+              setSelectedClasses([]);
+              setView(editingAssignmentId ? "assignments" : "dashboard");
+            }}
+            className={btnGhost}
+          >
             Cancel
           </button>
           <button
@@ -2095,10 +2407,14 @@ export default function ReportDesigner() {
             className={btnPrimary}
           >
             {busy === "assign"
-              ? "Assigning…"
-              : `Assign ${selectedClasses.length || ""} class${
-                  selectedClasses.length === 1 ? "" : "es"
-                }`}
+              ? editingAssignmentId
+                ? "Saving…"
+                : "Assigning…"
+              : editingAssignmentId
+                ? "Save assignment"
+                : `Assign ${selectedClasses.length || ""} class${
+                    selectedClasses.length === 1 ? "" : "es"
+                  }`}
           </button>
         </div>
       </div>
@@ -2156,6 +2472,7 @@ export default function ReportDesigner() {
             {view === "generating" && renderGenerating()}
             {view === "compare" && renderCompare()}
             {view === "assign" && renderAssign()}
+            {view === "assignments" && renderAssignments()}
             {view === "editor" && renderEditor()}
           </motion.div>
         </AnimatePresence>
