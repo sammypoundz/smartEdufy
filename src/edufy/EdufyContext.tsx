@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import { useAuth } from "../contexts/AuthContext";
+import { api } from "../utils/api";
 
 // Safe hook access — EdufyProvider may mount outside an AuthProvider in some
 // test setups; fail gracefully to "logged out".
@@ -35,6 +36,36 @@ export interface ChatMessage {
   role: "user" | "assistant";
   text: string;
   status?: "loading" | "error";
+  task?: ChatTask;
+}
+
+export interface ChatTask {
+  kind?: string;
+  intent?: string;
+  status?: string;
+  canConfirm?: boolean;
+  note?: string;
+  documentType?: string;
+  extractedText?: string;
+  allocations?: {
+    classSection: string;
+    targetArmId?: string;
+    subjects: { name: string; periodsPerWeek?: number }[];
+    armOptions: { id: string; name: string; className: string }[];
+  }[];
+  result?: {
+    subjectsCreated: number;
+    assignmentsCreated: number;
+    alreadyAssigned: number;
+    allocations: { classSection: string; armName: string; subjects: string[] }[];
+  };
+}
+
+export interface ChatConversation {
+  id: string;
+  title: string;
+  updatedAt: string;
+  createdAt: string;
 }
 
 /** A row extracted by the AI Result Scanner (backend /ai-scan/result-sheet). */
@@ -74,6 +105,8 @@ interface EdufyContextValue {
   history: EdufyScreen[];
   chat: ChatMessage[];
   chatTyping: boolean;
+  conversations: ChatConversation[];
+  activeConversationId: string | null;
   scannerHandoff: ScannerHandoff | null;
   pendingScan: PendingScan | null;
   openPanel: () => void;
@@ -82,7 +115,14 @@ interface EdufyContextValue {
   go: (screen: EdufyScreen) => void;
   back: () => void;
   resetToMenu: () => void;
-  sendChat: (text: string) => void;
+  sendChat: (text: string, files?: File[]) => void;
+  confirmAction: (
+    actionId: string,
+    assignments: { classSection: string; armId: string }[],
+  ) => Promise<void>;
+  newChat: () => void;
+  loadConversation: (id: string) => Promise<void>;
+  deleteConversation: (id: string) => Promise<void>;
   /** Open the agent directly on the Result Scanner with a host handoff. */
   openScanner: (handoff: ScannerHandoff) => void;
   /** Queue a completed scan for the Result Compiler page to consume. */
@@ -92,50 +132,6 @@ interface EdufyContextValue {
 }
 
 const EdufyContext = createContext<EdufyContextValue | null>(null);
-
-// ------------------------------------------------------------------
-// Mock AI responses — frontend demo only. No backend is involved.
-// ------------------------------------------------------------------
-const MOCK_RESPONSES: { match: RegExp; reply: string }[] = [
-  {
-    match: /timetable|schedule/i,
-    reply:
-      "I can help with that! Open the **AI Timetable Creator** from the menu — it generates class timetables based on your subjects, teachers and preferences. I can also draft one for you right here: give me a class, the subjects and how many periods per day.",
-  },
-  {
-    match: /result|mark|score|grade/i,
-    reply:
-      "For marks extraction, try the **AI Result Scanner** — just upload a photo or scan of a result sheet and I will pull out student names and scores for you to review before saving.",
-  },
-  {
-    match: /lesson|plan|teach/i,
-    reply:
-      "The **Lesson Plan Assistant** can draft weekly lesson plans, objectives and activities. Tell me the subject and topic here and I will sketch a quick outline for you.",
-  },
-  {
-    match: /report|summary/i,
-    reply:
-      "The **AI Report Assistant** prepares academic summaries, teacher remarks and per-student report comments from compiled results.",
-  },
-  {
-    match: /hello|hi|hey|good (morning|afternoon|evening)/i,
-    reply:
-      "Hello there! 👋 I am Edufy AI, your SmartEdufy assistant. Ask me anything about your school, or pick a feature from the menu to get started.",
-  },
-  {
-    match: /who are you|what can you do|help/i,
-    reply:
-      "I am Edufy AI 🤖 — I can scan result sheets, build timetables, draft lesson plans, analyse student performance and prepare reports. Choose a feature from the menu, or just type your question below.",
-  },
-];
-
-const GENERIC_REPLIES = [
-  "Good question! Here is what I found: SmartEdufy organises your school data into classes, arms, subjects and results. I can help you work with any of them — try asking about timetables, results or lesson plans. (Mock demo response)",
-  "I understand you are exploring Edufy AI. Right now this is a frontend-only demo, so my answers are mock data — but the full flow of every feature is available from the menu. (Mock demo response)",
-  "That is on my roadmap! While the AI engine is being connected, you can try the feature screens in the menu — Result Scanner and Timetable Creator are fully interactive. (Mock demo response)",
-];
-
-let replyIdx = 0;
 
 export function EdufyProvider({ children }: { children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -149,6 +145,8 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
     },
   ]);
   const [chatTyping, setChatTyping] = useState(false);
+  const [conversations, setConversations] = useState<ChatConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [scannerHandoff, setScannerHandoff] = useState<ScannerHandoff | null>(null);
   const [pendingScan, setPendingScan] = useState<PendingScan | null>(null);
 
@@ -266,7 +264,7 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
     setPendingScan(null);
   }, []);
 
-  const sendChat = useCallback((text: string) => {
+  const sendChat = useCallback((text: string, files: File[] = []) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     const userMsg: ChatMessage = {
@@ -276,22 +274,122 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
     };
     setChat((c) => [...c, userMsg]);
     setChatTyping(true);
-    // Simulated AI delay — mock only.
-    setTimeout(
-      () => {
-        const hit = MOCK_RESPONSES.find((r) => r.match.test(trimmed));
-        const reply = hit
-          ? hit.reply
-          : GENERIC_REPLIES[replyIdx++ % GENERIC_REPLIES.length];
+    void (async () => {
+      try {
+        let body: any = {
+          message: trimmed,
+          conversationId: activeConversationId || undefined,
+        };
+        if (files.length) {
+          const form = new FormData();
+          form.append("message", trimmed);
+          if (activeConversationId) form.append("conversationId", activeConversationId);
+          files.forEach((file) => form.append("attachments", file));
+          body = form;
+        }
+        const response = await api.post("/edufy/chat", body);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || "Edufy AI request failed.");
+        setActiveConversationId(data.conversationId);
         setChat((c) => [
           ...c,
-          { id: `a${Date.now()}`, role: "assistant", text: reply },
+          {
+            id: data.actionId || `a${Date.now()}`,
+            role: "assistant",
+            text: data.reply,
+            task: data.task,
+          },
         ]);
+        const list = await api.get("/edufy/conversations");
+        if (list.ok) {
+          const payload = await list.json();
+          setConversations(payload.conversations || []);
+        }
+      } catch (error: any) {
+        setChat((c) => [
+          ...c,
+          {
+            id: `a${Date.now()}`,
+            role: "assistant",
+            text: error.message || "Edufy AI is unavailable.",
+            status: "error",
+          },
+        ]);
+      } finally {
         setChatTyping(false);
+      }
+    })();
+  }, [activeConversationId]);
+
+  const confirmAction = useCallback(async (
+    actionId: string,
+    assignments: { classSection: string; armId: string }[],
+  ) => {
+    if (!activeConversationId) throw new Error("Open the conversation containing this action.");
+    const response = await api.post(
+      `/edufy/conversations/${activeConversationId}/actions/${actionId}/confirm`,
+      { assignments },
+    );
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not complete the requested action.");
+    setChat((messages) =>
+      messages.map((message) =>
+        message.id === actionId
+          ? { ...message, text: data.reply, task: data.task }
+          : message,
+      ),
+    );
+    const list = await api.get("/edufy/conversations");
+    if (list.ok) {
+      const payload = await list.json();
+      setConversations(payload.conversations || []);
+    }
+  }, [activeConversationId]);
+
+  const newChat = useCallback(() => {
+    setActiveConversationId(null);
+    setChat([
+      {
+        id: "welcome",
+        role: "assistant",
+        text: "Hi there! I'm Edufy AI, your SmartEdufy assistant. How can I help you today?",
       },
-      900 + Math.random() * 700,
+    ]);
+  }, []);
+
+  const loadConversation = useCallback(async (id: string) => {
+    const response = await api.get(`/edufy/conversations/${id}/messages`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || "Could not load conversation.");
+    setActiveConversationId(id);
+    setChat(
+      (data.messages || []).map((message: any) => ({
+        id: message.id,
+        role: message.role === "assistant" ? "assistant" : "user",
+        text: message.content,
+        status: message.status === "ERROR" ? "error" : undefined,
+        task: message.task || undefined,
+      })),
     );
   }, []);
+
+  const deleteConversation = useCallback(async (id: string) => {
+    await api.del(`/edufy/conversations/${id}`);
+    setConversations((items) => items.filter((item) => item.id !== id));
+    if (activeConversationId === id) newChat();
+  }, [activeConversationId, newChat]);
+
+  useEffect(() => {
+    if (!isLoggedIn) {
+      setConversations([]);
+      return;
+    }
+    void api.get("/edufy/conversations").then(async (response) => {
+      if (!response.ok) return;
+      const data = await response.json();
+      setConversations(data.conversations || []);
+    });
+  }, [isLoggedIn]);
 
   const value = useMemo(
     () => ({
@@ -300,6 +398,8 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
       history,
       chat,
       chatTyping,
+      conversations,
+      activeConversationId,
       scannerHandoff,
       pendingScan,
       openPanel,
@@ -309,6 +409,10 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
       back,
       resetToMenu,
       sendChat,
+      confirmAction,
+      newChat,
+      loadConversation,
+      deleteConversation,
       openScanner,
       pushScan,
       consumePendingScan,
@@ -319,6 +423,8 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
       history,
       chat,
       chatTyping,
+      conversations,
+      activeConversationId,
       scannerHandoff,
       pendingScan,
       openPanel,
@@ -328,6 +434,10 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
       back,
       resetToMenu,
       sendChat,
+      confirmAction,
+      newChat,
+      loadConversation,
+      deleteConversation,
       openScanner,
       pushScan,
       consumePendingScan,

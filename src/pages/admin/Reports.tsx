@@ -379,7 +379,13 @@ export default function AdminReports() {
             ca: toNumber(r.ca),
             exam: toNumber(r.exam),
             total: toNumber(r.total),
-            grade: r.grade || '—',
+            // Recompute from the current grading scale so stale stored grades
+            // never show on the card; fall back to the stored grade only if
+            // the score falls outside every configured band.
+            grade:
+              computeGrade(toNumber(r.total)) !== '?'
+                ? computeGrade(toNumber(r.total))
+                : r.grade || '—',
           });
         }
         subjectResultsMap.set(sub.id, studentMap);

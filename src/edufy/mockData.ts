@@ -41,8 +41,8 @@ export const EDUFY_FEATURES: EdufyFeature[] = [
     description: "Ask questions and get assistance.",
     icon: "chat",
     premium: false,
-    comingSoon: true,
-    available: false,
+    comingSoon: false,
+    available: true,
   },
   {
     id: "lesson-plan",

@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   PaperAirplaneIcon,
   ArrowPathIcon,
   ExclamationTriangleIcon,
+  PlusIcon,
+  PaperClipIcon,
+  TrashIcon,
 } from "@heroicons/react/24/solid";
-import { useEdufy } from "./EdufyContext";
+import { useEdufy, type ChatTask } from "./EdufyContext";
 
 const QUICK_PROMPTS = [
   "What can Edufy AI do?",
@@ -26,10 +29,199 @@ function renderMockText(text: string) {
   );
 }
 
+function renderAssistantText(text: string): ReactNode {
+  let value: Record<string, any>;
+  try {
+    const parsed: unknown = JSON.parse(text);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return renderMockText(text);
+    value = parsed as Record<string, any>;
+  } catch {
+    return renderMockText(text);
+  }
+
+  const dataToRegister = value.data_to_register;
+  const allocations = Array.isArray(value.class_subject_allocations)
+    ? value.class_subject_allocations
+    : Array.isArray(dataToRegister?.allocations)
+      ? dataToRegister.allocations
+      : null;
+  if (allocations) {
+    return (
+      <div className="space-y-2 rounded-lg border border-blue-100 bg-white p-3 dark:border-blue-500/30 dark:bg-gray-800">
+        {typeof value.message === "string" && <p>{value.message}</p>}
+        <p className="text-[10px] font-bold uppercase tracking-wide text-blue-700 dark:text-blue-300">
+          {value.status === "pending_confirmation" ? "Proposed subject assignments" : "Extracted class subjects"}
+        </p>
+        <div className="max-h-64 space-y-2 overflow-auto">
+          {allocations.map((section: any, index: number) => (
+            <section key={`${section.class_section || section.class_name || index}`}>
+              <h4 className="mb-1 text-[10px] font-bold">
+                {section.class_section || section.class_name || "Class"}
+              </h4>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[10px]">
+                  <thead><tr className="text-gray-500"><th className="pr-3">Subject</th><th>Periods / week</th></tr></thead>
+                  <tbody>
+                    {(section.subjects || []).map((subject: any, subjectIndex: number) => (
+                      <tr key={`${subject.name || subject}-${subjectIndex}`} className="border-t border-gray-100 dark:border-gray-700">
+                        <td className="py-1 pr-3">{typeof subject === "string" ? subject : subject.name}</td>
+                        <td className="py-1">{subject.periods_per_week ?? subject.periodsPerWeek ?? "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  if (typeof value.message === "string") return renderMockText(value.message);
+  return (
+    <dl className="space-y-1">
+      {Object.entries(value).map(([key, item]) => (
+        <div key={key}>
+          <dt className="font-bold capitalize">{key.replace(/_/g, " ")}</dt>
+          <dd>{typeof item === "string" || typeof item === "number" ? String(item) : "See structured details"}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
+function SubjectImportCard({
+  actionId,
+  task,
+  onConfirm,
+}: {
+  actionId: string;
+  task: ChatTask;
+  onConfirm: (
+    actionId: string,
+    assignments: { classSection: string; armId: string }[],
+  ) => Promise<void>;
+}) {
+  const allocations = task.allocations || [];
+  const [selectedArms, setSelectedArms] = useState<Record<string, string>>(() =>
+    Object.fromEntries(allocations.map((item) => [item.classSection, item.targetArmId || ""])),
+  );
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const ready = allocations.length > 0 && allocations.every((item) => selectedArms[item.classSection]);
+
+  const confirm = async () => {
+    setSubmitting(true);
+    setError("");
+    try {
+      await onConfirm(
+        actionId,
+        allocations.map((item) => ({
+          classSection: item.classSection,
+          armId: selectedArms[item.classSection],
+        })),
+      );
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "The import could not be completed.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="mt-2 space-y-3 rounded-xl border border-blue-100 bg-white p-3 text-gray-800 shadow-sm dark:border-blue-500/30 dark:bg-gray-800 dark:text-gray-100">
+      {allocations.map((allocation) => (
+        <section key={allocation.classSection} className="rounded-lg border border-gray-100 p-2 dark:border-gray-700">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
+            <h4 className="text-[11px] font-bold">{allocation.classSection}</h4>
+            {task.status === "PENDING_CONFIRMATION" && (
+              <select
+                value={selectedArms[allocation.classSection] || ""}
+                onChange={(event) =>
+                  setSelectedArms((current) => ({
+                    ...current,
+                    [allocation.classSection]: event.target.value,
+                  }))
+                }
+                aria-label={`Choose a class or arm for ${allocation.classSection}`}
+                className="rounded-md border border-gray-200 bg-white px-2 py-1 text-[10px] dark:border-gray-600 dark:bg-gray-900"
+              >
+                <option value="">Select matching school class/arm</option>
+                {allocation.armOptions.map((arm) => (
+                  <option key={arm.id} value={arm.id}>{arm.name}</option>
+                ))}
+              </select>
+            )}
+          </div>
+          <div className="mt-2 overflow-x-auto">
+            <table className="w-full text-left text-[10px]">
+              <thead className="text-gray-500 dark:text-gray-400">
+                <tr>
+                  <th className="py-1 pr-3 font-semibold">Subject</th>
+                  <th className="py-1 font-semibold">Periods / week</th>
+                </tr>
+              </thead>
+              <tbody>
+                {allocation.subjects.map((subject) => (
+                  <tr key={subject.name} className="border-t border-gray-100 dark:border-gray-700">
+                    <td className="py-1 pr-3">{subject.name}</td>
+                    <td className="py-1">{subject.periodsPerWeek ?? "Not specified"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      ))}
+      {task.status === "COMPLETED" && task.result && (
+        <p className="rounded-lg bg-emerald-50 p-2 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-500/10 dark:text-emerald-200">
+          Added {task.result.subjectsCreated} subjects and assigned {task.result.assignmentsCreated} links; {task.result.alreadyAssigned} were already assigned.
+        </p>
+      )}
+      {task.status === "BLOCKED" && (
+        <p className="rounded-lg bg-amber-50 p-2 text-[10px] font-semibold text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
+          Create at least one class and arm before assigning subjects.
+        </p>
+      )}
+      {task.note && <p className="text-[9px] text-gray-500 dark:text-gray-400">{task.note}</p>}
+      {task.status === "PENDING_CONFIRMATION" && task.canConfirm && (
+        <button
+          onClick={() => void confirm()}
+          disabled={!ready || submitting}
+          className="w-full rounded-lg bg-blue-600 px-3 py-2 text-[11px] font-bold text-white disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {submitting ? "Applying assignments…" : "Confirm and register subjects"}
+        </button>
+      )}
+      {task.status === "PENDING_CONFIRMATION" && !task.canConfirm && (
+        <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+          You can review this plan, but your account does not have permission to change subjects.
+        </p>
+      )}
+      {error && <p role="alert" className="text-[10px] font-semibold text-red-600">{error}</p>}
+    </div>
+  );
+}
+
 export default function ChatScreen() {
-  const { chat, chatTyping, sendChat, back } = useEdufy();
+  const {
+    chat,
+    chatTyping,
+    sendChat,
+    back,
+    conversations,
+    activeConversationId,
+    newChat,
+    loadConversation,
+    deleteConversation,
+    confirmAction,
+  } = useEdufy();
   const [input, setInput] = useState("");
   const [sendError, setSendError] = useState<string | null>(null);
+  const [attachments, setAttachments] = useState<File[]>([]);
+  const [dragActive, setDragActive] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -40,21 +232,57 @@ export default function ChatScreen() {
   }, [chat, chatTyping]);
 
   const submit = () => {
-    if (!input.trim()) {
-      setSendError("Please type a message first.");
+    if (!input.trim() && attachments.length === 0) {
+      setSendError("Type a message or attach a file.");
       return;
     }
-    if (input.trim().length > 500) {
-      setSendError("Message too long (max 500 characters).");
+    if (input.trim().length > 6000) {
+      setSendError("Message too long (max 6000 characters).");
       return;
     }
     setSendError(null);
-    sendChat(input);
+    sendChat(input.trim() || "Please analyze the attached document.", attachments);
     setInput("");
+    setAttachments([]);
   };
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full">
+      <aside className="hidden w-44 shrink-0 border-r border-gray-100 p-2 dark:border-gray-700/70 md:block">
+        <button
+          onClick={newChat}
+          className="mb-2 flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-2 py-2 text-[11px] font-bold text-white"
+        >
+          <PlusIcon className="h-3.5 w-3.5" /> New chat
+        </button>
+        <div className="space-y-1 overflow-y-auto">
+          {conversations.map((conversation) => (
+            <div
+              key={conversation.id}
+              className={`group flex items-center rounded-lg ${
+                activeConversationId === conversation.id
+                  ? "bg-blue-50 dark:bg-blue-500/15"
+                  : "hover:bg-gray-50 dark:hover:bg-gray-700/40"
+              }`}
+            >
+              <button
+                onClick={() => void loadConversation(conversation.id).catch((error) => setSendError(error.message))}
+                className="min-w-0 flex-1 truncate px-2 py-2 text-left text-[10px] font-semibold text-gray-700 dark:text-gray-300"
+              >
+                {conversation.title}
+              </button>
+              <button
+                onClick={() => void deleteConversation(conversation.id)}
+                aria-label="Delete conversation"
+                className="mr-1 hidden p-1 text-gray-400 group-hover:block"
+              >
+                <TrashIcon className="h-3 w-3" />
+              </button>
+            </div>
+          ))}
+        </div>
+      </aside>
+      <div className="flex min-w-0 flex-1 flex-col">
       <div className="flex items-center gap-2 border-b border-gray-100 px-4 pb-3 pt-14 md:pt-3 dark:border-gray-700/70">
         <button
           onClick={back}
@@ -78,9 +306,16 @@ export default function ChatScreen() {
         <div>
           <h3 className="text-sm font-bold text-gray-900 dark:text-gray-100">Ask Edufy AI</h3>
           <p className="text-[11px] text-gray-500 dark:text-gray-400">
-            Questions, help &amp; guidance
+            SmartEdufy conversational assistant
           </p>
         </div>
+        <button
+          onClick={newChat}
+          aria-label="New chat"
+          className="ml-auto rounded-lg p-1.5 text-gray-500 hover:bg-gray-100 md:hidden dark:hover:bg-gray-700/60"
+        >
+          <PlusIcon className="h-5 w-5" />
+        </button>
       </div>
 
       {/* messages */}
@@ -96,7 +331,9 @@ export default function ChatScreen() {
             className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}
           >
             <div
-              className={`max-w-[85%] rounded-2xl px-3 py-2 text-[12px] leading-relaxed shadow-sm ${
+              className={`${
+                m.task?.kind === "SUBJECT_IMPORT" ? "max-w-[96%]" : "max-w-[85%]"
+              } whitespace-pre-wrap rounded-2xl px-3 py-2 text-[12px] leading-relaxed shadow-sm ${
                 m.role === "user"
                   ? "rounded-br-sm bg-blue-600 text-white"
                   : m.status === "error"
@@ -107,7 +344,21 @@ export default function ChatScreen() {
               {m.status === "error" && (
                 <ExclamationTriangleIcon className="mb-1 h-4 w-4 text-red-500" />
               )}
-              {m.role === "assistant" ? renderMockText(m.text) : m.text}
+              {m.role === "assistant" && m.task?.kind === "DOCUMENT_EXTRACTION" ? (
+                <div className="rounded-xl border border-blue-100 bg-white p-3 dark:border-blue-500/30 dark:bg-gray-800">
+                  <p className="mb-2 text-[10px] font-bold uppercase tracking-wide text-blue-700 dark:text-blue-300">
+                    {m.task.documentType || "Document extraction"}
+                  </p>
+                  <div className="whitespace-pre-wrap text-[11px] leading-relaxed">
+                    {m.task.extractedText || m.text}
+                  </div>
+                </div>
+              ) : (
+                m.role === "assistant" ? renderAssistantText(m.text) : m.text
+              )}
+              {m.role === "assistant" && m.task?.kind === "SUBJECT_IMPORT" && (
+                <SubjectImportCard actionId={m.id} task={m.task} onConfirm={confirmAction} />
+              )}
             </div>
           </div>
         ))}
@@ -153,8 +404,53 @@ export default function ChatScreen() {
       )}
 
       {/* composer */}
-      <div className="border-t border-gray-100 p-3 dark:border-gray-700/70">
+      <div
+        className={`border-t border-gray-100 p-3 dark:border-gray-700/70 ${
+          dragActive ? "bg-blue-50 dark:bg-blue-500/10" : ""
+        }`}
+        onDragEnter={(event) => {
+          event.preventDefault();
+          setDragActive(true);
+        }}
+        onDragOver={(event) => event.preventDefault()}
+        onDragLeave={() => setDragActive(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragActive(false);
+          setAttachments(Array.from(event.dataTransfer.files).slice(0, 5));
+        }}
+      >
+        {attachments.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((file, index) => (
+              <span key={`${file.name}-${index}`} className="inline-flex items-center gap-1 rounded-lg bg-gray-100 px-2 py-1 text-[9px] text-gray-700 dark:bg-gray-700 dark:text-gray-200">
+                {file.name}
+                <button
+                  onClick={() => setAttachments((items) => items.filter((_, i) => i !== index))}
+                  aria-label={`Remove ${file.name}`}
+                >
+                  <TrashIcon className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
         <div className="flex items-center gap-2">
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept=".jpg,.jpeg,.png,.webp,.pdf,.doc,.docx,.xls,.xlsx,.csv"
+            className="hidden"
+            onChange={(event) => setAttachments(Array.from(event.target.files || []).slice(0, 5))}
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            aria-label="Attach files"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gray-200 text-gray-500 hover:bg-gray-50 dark:border-gray-600 dark:hover:bg-gray-700"
+          >
+            <PaperClipIcon className="h-4 w-4" />
+          </button>
           <input
             value={input}
             onChange={(e) => {
@@ -177,8 +473,9 @@ export default function ChatScreen() {
           </button>
         </div>
         <p className="mt-1.5 text-center text-[9px] text-gray-400 dark:text-gray-500">
-          Mock responses — Edufy AI backend is not connected yet.
+          Attachments are processed securely within your school workspace.
         </p>
+      </div>
       </div>
     </div>
   );
