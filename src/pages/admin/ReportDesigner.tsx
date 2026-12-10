@@ -15,7 +15,7 @@
 //   GET    /report-templates/:id/preview     { html } bound with sample data
 //   GET    /report-templates/class/:classId?academicSessionId=&term=
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import toast from "react-hot-toast";
 import {
@@ -248,6 +248,7 @@ export default function ReportDesigner() {
   const [editorHtml, setEditorHtml] = useState("");
   const [editorCss, setEditorCss] = useState("");
   const [reportCardDefaults, setReportCardDefaults] = useState<ReportCardDefaults>(EMPTY_REPORT_CARD_DEFAULTS);
+  const [signatureUploading, setSignatureUploading] = useState(false);
   const [editorPreview, setEditorPreview] = useState("");
   const [editorBusy, setEditorBusy] = useState(false);
   const [creatingDefault, setCreatingDefault] = useState(false);
@@ -967,10 +968,22 @@ export default function ReportDesigner() {
     };
     sample.student.photoUrl = DEFAULT_STUDENT_AVATAR;
     const bindSimple = (html: string, data: any) =>
-      html.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m: string, k: string) => {
+      html.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_m: string, k: string, offset: number) => {
         const parts = k.split(".");
         let cur: any = data;
         for (const p of parts) cur = cur?.[p];
+        if (
+          k === "signatures.principal" &&
+          typeof cur === "string" &&
+          /^https:\/\/res\.cloudinary\.com\/[^\s"'<>]+$/i.test(cur)
+        ) {
+          const prefix = html.slice(0, offset);
+          if (prefix.lastIndexOf("<") > prefix.lastIndexOf(">")) {
+            return cur.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+          }
+          const safeUrl = cur.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+          return `<img src="${safeUrl}" alt="Principal signature" />`;
+        }
         return cur === undefined || cur === null ? "" : String(cur);
       });
     // bind everything except row.* / results.rows
@@ -1472,6 +1485,41 @@ export default function ReportDesigner() {
   ) => {
     setReportCardDefaults((current) => ({ ...current, [field]: value }));
     setEditorDirty(true);
+  };
+
+  const uploadPrincipalSignature = async (
+    event: ChangeEvent<HTMLInputElement>,
+  ) => {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error("Signature image must be smaller than 5MB");
+      input.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+    setSignatureUploading(true);
+    try {
+      const response = await api.post(
+        "/report-templates/signature-upload",
+        formData,
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.error || "Signature upload failed");
+      }
+      const data: { url: string } = await response.json();
+      updateReportCardDefault("principalSignature", data.url);
+      toast.success("Principal signature uploaded. Save the template to apply it.");
+    } catch (error: unknown) {
+      toast.error(error instanceof Error ? error.message : "Signature upload failed");
+    } finally {
+      setSignatureUploading(false);
+      input.value = "";
+    }
   };
 
   // ------------------------------------------------------------ render helpers
@@ -2029,7 +2077,6 @@ export default function ReportDesigner() {
                     ["teacherRemark", "Form teacher's remarks", "Default comment"],
                     ["principalName", "Principal's name", "School/template default"],
                     ["principalRemark", "Principal's remarks", "Default comment"],
-                    ["principalSignature", "Principal's signature", "Text or signature mark"],
                     ["nextTermBegins", "Next term begins", "Date or display text"],
                   ] as const).map(([field, label, placeholder]) => (
                     <label key={field} className="block text-xs font-semibold">
@@ -2060,6 +2107,57 @@ export default function ReportDesigner() {
                       )}
                     </label>
                   ))}
+                  <label className="block text-xs font-semibold">
+                    Principal's signature
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      disabled={signatureUploading}
+                      onChange={uploadPrincipalSignature}
+                      className={`mt-1.5 w-full rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-normal ${
+                        dark ? "bg-gray-900 text-white" : "bg-white text-gray-900"
+                      }`}
+                    />
+                    <span className={`mt-1 block text-[10px] font-normal ${muted}`}>
+                      {signatureUploading
+                        ? "Uploading signature..."
+                        : "PNG, JPG or WEBP, up to 5MB. Used by default on report cards."}
+                    </span>
+                  </label>
+                  {reportCardDefaults.principalSignature && (
+                    <div className="flex items-center gap-3 rounded-lg border border-gray-200 p-2 dark:border-gray-700">
+                      {/^https:\/\/res\.cloudinary\.com\//i.test(reportCardDefaults.principalSignature) ? (
+                        <img
+                          src={reportCardDefaults.principalSignature}
+                          alt="Current principal signature"
+                          className="h-12 max-w-36 object-contain"
+                        />
+                      ) : (
+                        <span className="min-w-0 flex-1 truncate text-xs font-normal">
+                          {reportCardDefaults.principalSignature}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => updateReportCardDefault("principalSignature", "")}
+                        className="shrink-0 text-[10px] font-semibold text-red-600 hover:text-red-700"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  )}
+                  {!/^https:\/\/res\.cloudinary\.com\//i.test(reportCardDefaults.principalSignature) && (
+                    <input
+                      value={reportCardDefaults.principalSignature}
+                      placeholder="Or enter a text signature"
+                      onChange={(event) =>
+                        updateReportCardDefault("principalSignature", event.target.value)
+                      }
+                      className={`w-full rounded-lg border border-gray-200 dark:border-gray-700 px-2.5 py-2 text-xs font-normal ${
+                        dark ? "bg-gray-900 text-white" : "bg-white text-gray-900"
+                      }`}
+                    />
+                  )}
                 </div>
               )}
             </div>

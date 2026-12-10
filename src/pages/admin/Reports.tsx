@@ -95,6 +95,8 @@ interface ExcelRow {
 const TERMS = ['First Term', 'Second Term', 'Third Term'];
 const A4_WIDTH_PX = (210 * 96) / 25.4;
 const A4_HEIGHT_PX = (297 * 96) / 25.4;
+const A4_PRINT_PADDING_MM = 8;
+const A4_PRINT_PADDING_PX = (A4_PRINT_PADDING_MM * 96) / 25.4;
 
 const sanitiseFileName = (name: string) => name.replace(/[\\/*?:"<>|]/g, '_').slice(0, 200);
 
@@ -163,8 +165,8 @@ const fitReportCardsToA4 = (doc: Document) => {
 
   roots.forEach(root => {
     root.style.position = 'absolute';
-    root.style.top = '0';
-    root.style.left = '0';
+    root.style.top = `${A4_PRINT_PADDING_MM}mm`;
+    root.style.left = `${A4_PRINT_PADDING_MM}mm`;
     root.style.margin = '0';
     root.style.transformOrigin = 'top left';
   });
@@ -176,7 +178,9 @@ const fitReportCardsToA4 = (doc: Document) => {
   roots.forEach(root => {
     const width = Math.max(root.scrollWidth, root.offsetWidth);
     const height = Math.max(root.scrollHeight, root.offsetHeight);
-    const scale = Math.min(1, A4_WIDTH_PX / width, A4_HEIGHT_PX / height);
+    const availableWidth = A4_WIDTH_PX - A4_PRINT_PADDING_PX * 2;
+    const availableHeight = A4_HEIGHT_PX - A4_PRINT_PADDING_PX * 2;
+    const scale = Math.min(1, availableWidth / width, availableHeight / height);
     root.style.transform = `scale(${scale * 0.995})`;
   });
 };
@@ -968,7 +972,7 @@ export default function AdminReports() {
                 {showDetailsEditor && (
                   <section className={`shrink-0 border-b px-6 py-4 ${theme === 'dark' ? 'border-gray-700 bg-gray-800/60' : 'border-gray-200 bg-gray-50'}`}>
                     <p className={`mb-3 text-xs ${theme === 'dark' ? 'text-gray-300' : 'text-gray-600'}`}>
-                      These details apply only to {selectedCard.studentName} for {selectedTerm}. Leave a field blank to use the template default; the form teacher is filled from the assigned class teacher when available.
+                      These details apply only to {selectedCard.studentName} for {selectedTerm}. Leave a remark blank to use the template default or an automatic performance-based comment; the form teacher is filled from the assigned class teacher when available.
                     </p>
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       {([
