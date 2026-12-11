@@ -45,6 +45,16 @@ export interface ChatTask {
   status?: string;
   canConfirm?: boolean;
   note?: string;
+  actionType?: string;
+  actionName?: string;
+  action?: unknown;
+  preview?: string[];
+  actionResult?: {
+    summary: string;
+    succeeded: number;
+    skipped: number;
+    errors: string[];
+  };
   documentType?: string;
   extractedText?: string;
   allocations?: {
@@ -141,7 +151,7 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
     {
       id: "welcome",
       role: "assistant",
-      text: "Hi there! 👋 I'm Edufy AI, your SmartEdufy assistant. I can help you scan results, build timetables, draft lesson plans and much more. How can I help you today?",
+      text: "Hi there! 👋 I'm Edufy AI, your SmartEdufy assistant. I can help scan documents and prepare supported school changes like registering subjects, classes, students and teachers, setting timetables, or saving results. I will always show you a preview and ask you to confirm before anything changes.",
     },
   ]);
   const [chatTyping, setChatTyping] = useState(false);
@@ -331,7 +341,23 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
       { assignments },
     );
     const data = await response.json();
-    if (!response.ok) throw new Error(data.error || "Could not complete the requested action.");
+    if (!response.ok) {
+      if (data.task) {
+        setChat((messages) =>
+          messages.map((message) =>
+            message.id === actionId
+              ? {
+                  ...message,
+                  text: data.reply || data.error,
+                  status: data.task.status === "FAILED" ? "error" : message.status,
+                  task: data.task,
+                }
+              : message,
+          ),
+        );
+      }
+      throw new Error(data.error || "Could not complete the requested action.");
+    }
     setChat((messages) =>
       messages.map((message) =>
         message.id === actionId
@@ -352,7 +378,7 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
       {
         id: "welcome",
         role: "assistant",
-        text: "Hi there! I'm Edufy AI, your SmartEdufy assistant. How can I help you today?",
+        text: "Hi there! I'm Edufy AI, your SmartEdufy assistant. I can prepare supported school changes and show you a preview before anything changes. How can I help you today?",
       },
     ]);
   }, []);
@@ -367,7 +393,7 @@ export function EdufyProvider({ children }: { children: React.ReactNode }) {
         id: message.id,
         role: message.role === "assistant" ? "assistant" : "user",
         text: message.content,
-        status: message.status === "ERROR" ? "error" : undefined,
+        status: message.status === "ERROR" || message.status === "FAILED" ? "error" : undefined,
         task: message.task || undefined,
       })),
     );
