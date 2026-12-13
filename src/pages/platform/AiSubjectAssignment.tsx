@@ -23,6 +23,14 @@ interface PlanItem {
   armIds: string[];
 }
 
+interface ResolveResponse extends Record<string, any> {
+  items: PlanItem[];
+  unmatchedClassLabels?: string[];
+  interpretation?: string;
+  classEvidence?: string[];
+  model?: string;
+}
+
 interface ExecuteReport {
   assigned: number;
   alreadyAssigned: number;
@@ -39,6 +47,9 @@ export default function AiSubjectAssignmentPage() {
   const [dragOver, setDragOver] = useState(false);
   const [step, setStep] = useState<Step>("input");
   const [plan, setPlan] = useState<PlanItem[]>([]);
+  const [aiInterpretation, setAiInterpretation] = useState("");
+  const [aiEvidence, setAiEvidence] = useState<string[]>([]);
+  const [unmatchedClasses, setUnmatchedClasses] = useState<string[]>([]);
   const [resolving, setResolving] = useState(false);
   const [executing, setExecuting] = useState(false);
   const [report, setReport] = useState<ExecuteReport | null>(null);
@@ -87,7 +98,11 @@ export default function AiSubjectAssignmentPage() {
         headers: { "Content-Type": "multipart/form-data" },
         timeout: 120_000,
       });
-      setPlan(res.data.items);
+      const data = res.data as ResolveResponse;
+      setPlan(data.items);
+      setAiInterpretation(data.interpretation ?? "");
+      setAiEvidence(data.classEvidence ?? []);
+      setUnmatchedClasses(data.unmatchedClassLabels ?? []);
       setStep("plan");
     } catch (e: any) {
       toast.error(e?.response?.data?.error || "Could not resolve subjects");
@@ -116,6 +131,9 @@ export default function AiSubjectAssignmentPage() {
   const reset = () => {
     setStep("input");
     setPlan([]);
+    setAiInterpretation("");
+    setAiEvidence([]);
+    setUnmatchedClasses([]);
     setReport(null);
     setFile(null);
     setPrompt("");
@@ -275,6 +293,34 @@ export default function AiSubjectAssignmentPage() {
               ← Start over
             </button>
           </div>
+
+          {/* AI interpretation of the document/prompt */}
+          {aiInterpretation && (
+            <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 mb-1 flex items-center gap-1.5">
+                <SparklesIcon className="h-3.5 w-3.5" /> How the AI determined the classes
+              </p>
+              <p className="text-xs text-indigo-900 leading-relaxed">{aiInterpretation}</p>
+              {aiEvidence.length > 0 && (
+                <ul className="mt-2 space-y-1">
+                  {aiEvidence.map((e, i) => (
+                    <li key={i} className="text-[11px] text-indigo-700 italic">“{e}”</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {/* Classes mentioned in the input that don't exist in this school */}
+          {unmatchedClasses.length > 0 && (
+            <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3">
+              <p className="text-xs text-amber-800">
+                <b>Not found in this school:</b> {unmatchedClasses.join(", ")} — these
+                references were ignored. Create the classes first if they should be
+                included.
+              </p>
+            </div>
+          )}
 
           <div className="overflow-x-auto rounded-xl border border-gray-200">
             <table className="w-full text-sm">
