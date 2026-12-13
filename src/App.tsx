@@ -73,6 +73,8 @@ import PlatformLogin from './pages/platform/Login';
 import PlatformOverview from './pages/platform/Overview';
 import SchoolsPage from './pages/platform/Schools';
 import PlatformOnboarding from './pages/platform/Onboarding';
+import AiSubjectAssignmentPage from './pages/platform/AiSubjectAssignment';
+import ScoresheetImporterPage from './pages/platform/scoresheetImporter/ScoresheetImporterPage';
 import TrafficPage from './pages/platform/Traffic';
 import {
   PeoplePage, SubscriptionsPage, RevenuePage, FeeAnalyticsPage,
@@ -253,6 +255,8 @@ function App() {
           <Route index element={<PlatformOverview />} />
           <Route path="dashboard" element={<PlatformOverview />} />
           <Route path="schools" element={<SchoolsPage />} />
+          <Route path="scoresheet-importer" element={<ScoresheetImporterPage />} />
+          <Route path="ai-subjects" element={<AiSubjectAssignmentPage />} />
           <Route path="onboarding" element={<PlatformOnboarding />} />
           <Route path="people" element={<PeoplePage />} />
           <Route path="traffic" element={<TrafficPage />} />

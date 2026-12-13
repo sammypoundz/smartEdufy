@@ -100,6 +100,11 @@ export interface ScannerHandoff {
     subjectId?: string;
     term?: string;
     academicYearId?: string;
+    /** What the AI read off the sheet itself — used by the compiler to
+     *  resolve/confirm the Subject when no explicit selection exists. */
+    detectedSubject?: string;
+    detectedClassLabel?: string;
+    detectedTerm?: string;
   };
 }
 

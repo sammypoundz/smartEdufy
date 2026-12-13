@@ -36,6 +36,15 @@ interface ExtractedRow {
   confidence: "high" | "medium" | "low";
 }
 
+// Context the AI read off the sheet itself (subject heading, class label,
+// term) — used to resolve/confirm the right Subject when pushing to the
+// Result Compiler.
+interface SheetContext {
+  subject?: string | null;
+  classLabel?: string | null;
+  term?: string | null;
+}
+
 const CONFIDENCE_STYLES: Record<string, string> = {
   high: "bg-green-100 text-green-700 dark:bg-green-500/20 dark:text-green-300",
   medium: "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300",
@@ -74,6 +83,7 @@ export default function ResultScannerScreen() {
   const [progress, setProgress] = useState(0);
   const [stepIdx, setStepIdx] = useState(0);
   const [rows, setRows] = useState<ExtractedRow[]>([]);
+  const [sheetContext, setSheetContext] = useState<SheetContext | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cameraOn, setCameraOn] = useState(false);
   const [isMobileView, setIsMobileView] = useState(
@@ -104,6 +114,7 @@ export default function ResultScannerScreen() {
         throw new Error(data?.error || "AI scan failed");
       }
       const students: any[] = Array.isArray(data.students) ? data.students : [];
+      setSheetContext(data.context ?? null);
       if (students.length === 0) {
         throw new Error(
           "No student rows could be read from this image. Try a clearer, well-lit photo of the full table.",
@@ -139,7 +150,7 @@ export default function ResultScannerScreen() {
         return;
       }
       if (rejected.length) {
-        setError("Unsupported file. Please upload a JPG or PNG result sheet.");
+        setError("Unsupported file. Please upload a JPG, PNG, HEIC photo or PDF result sheet.");
         return;
       }
       setError(null);
@@ -156,8 +167,17 @@ export default function ResultScannerScreen() {
 
   const { getRootProps, getInputProps, isDragActive } = useDropzone({
     onDrop,
-    accept: { "image/jpeg": [], "image/png": [] },
+    accept: {
+      "image/jpeg": [],
+      "image/png": [],
+      "image/webp": [],
+      "image/heic": [],
+      "image/heif": [],
+      "application/pdf": [],
+    },
     maxFiles: 1,
+    // Accept HEIC/HEIF too — iPhone camera photos default to that format.
+    useFsAccessApi: false,
   });
 
   // Indeterminate progress animation while the real request is in flight.
@@ -214,7 +234,11 @@ export default function ResultScannerScreen() {
     setStartingCamera(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: "environment", width: { ideal: 1920 } },
+        video: {
+          facingMode: "environment",
+          width: { ideal: 2560 },
+          height: { ideal: 1440 },
+        },
         audio: false,
       });
       streamRef.current = stream;
@@ -239,9 +263,15 @@ export default function ResultScannerScreen() {
     const video = videoRef.current;
     if (!video || !video.videoWidth) return;
     const canvas = document.createElement("canvas");
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext("2d")!.drawImage(video, 0, 0);
+    // Capture at full sensor resolution (cap at 2560 on the long edge) — the
+    // backend re-normalises contrast, so this just needs to stay sharp.
+    const long = Math.max(video.videoWidth, video.videoHeight);
+    const scale = Math.min(1, 2560 / long);
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    const ctx = canvas.getContext("2d")!;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
     canvas.toBlob(
       (blob) => {
         if (!blob) return;
@@ -255,7 +285,7 @@ export default function ResultScannerScreen() {
         scan(f);
       },
       "image/jpeg",
-      0.92,
+      0.95,
     );
   };
 
@@ -315,7 +345,14 @@ export default function ResultScannerScreen() {
         exam,
         confidence: "medium" as const,
       })),
-      context: scanContext,
+      // Merge what the AI read off the sheet (subject/class/term) into the
+      // handoff context — the Result Compiler uses it to resolve the subject.
+      context: {
+        ...(sheetContext?.subject ? { detectedSubject: sheetContext.subject } : {}),
+        ...(sheetContext?.classLabel ? { detectedClassLabel: sheetContext.classLabel } : {}),
+        ...(sheetContext?.term ? { detectedTerm: sheetContext.term } : {}),
+        ...scanContext,
+      },
     });
     closePanel();
     navigate("/admin/results");
@@ -426,7 +463,7 @@ export default function ResultScannerScreen() {
                   : "Drag & drop a result sheet"}
               </p>
             <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">
-              or click to browse — JPG, PNG or PDF (max 1 file)
+              or click to browse — JPG, PNG, HEIC or PDF (max 1 file)
             </p>
           </div>
 

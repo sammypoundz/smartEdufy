@@ -115,19 +115,65 @@ export default function AdminResults() {
     const ctx = pendingScan.context;
     if (ctx?.classId) setSelectedClassId(ctx.classId);
     if (ctx?.armId) setSelectedArmId(ctx.armId);
-    if (ctx?.subjectId) setSelectedSubjectId(ctx.subjectId);
+    if (ctx?.subjectId) {
+      setSelectedSubjectId(ctx.subjectId);
+    } else if (ctx?.detectedSubject) {
+      // No explicit subject selection — resolve the subject the AI read off
+      // the sheet (header like "Subject: Biology") against this school's
+      // subject list once it has loaded, and select the best match.
+      const target = ctx.detectedSubject.toLowerCase().replace(/[^a-z]/g, "");
+      const pickByContext = () => {
+        setSubjects((current) => {
+          const hit = current.find(
+            (s) => s.name.toLowerCase().replace(/[^a-z]/g, "") === target,
+          );
+          if (hit) {
+            setSelectedSubjectId(hit.id);
+            toast.success(`Subject matched from sheet: ${hit.name}`);
+          } else {
+            toast(
+              `Sheet says "${ctx.detectedSubject}" — select the matching subject below if it isn't pre-filled.`,
+              { duration: 6000 },
+            );
+          }
+          return current;
+        });
+      };
+      // Subjects load asynchronously after the arm resolves — retry briefly.
+      let tries = 0;
+      const t = setInterval(() => {
+        tries++;
+        if (subjects.length > 0 || tries > 15) {
+          clearInterval(t);
+          pickByContext();
+        }
+      }, 400);
+      return () => clearInterval(t);
+    }
     if (ctx?.term) setSelectedTerm(ctx.term);
     if (ctx?.academicYearId) setSelectedAcademicYearId(ctx.academicYearId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingScan]);
 
   // Fill score fields once the results table for the pushed scan is loaded.
   const [filledFromScan, setFilledFromScan] = useState<string | null>(null);
+  // Preloader shown between "Push to Compiler" and the scores actually
+  // appearing in the inputs (fetching roster + filling).
+  const [scanApplying, setScanApplying] = useState(false);
+  useEffect(() => {
+    if (!pendingScan) return;
+    // Preloader starts the moment the compiler receives the pushed scan —
+    // it covers the roster fetch + fill until the inputs are populated.
+    setScanApplying(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingScan]);
   useEffect(() => {
     if (!pendingScan || results.length === 0) return;
     if (filledFromScan) return; // already filled for this scan
     fillScoresFromScan(pendingScan.rows);
     setFilledFromScan(pendingScan.rows.map(r => r.name).join('|'));
     consumePendingScan();
+    setScanApplying(false); // inputs are populated — hide the preloader
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingScan, results]);
 
@@ -747,9 +793,27 @@ export default function AdminResults() {
 
   if (classes.length === 0 && loading) return <div>Loading...</div>;
 
+  // ---------- AI scan push preloader: covers the compiler until the pushed
+  // scan has actually populated the score inputs ----------
+  const scanPreloader = scanApplying ? (
+    <div className="fixed inset-0 z-[90] flex flex-col items-center justify-center bg-white/80 dark:bg-[#0B1120]/85 backdrop-blur-sm">
+      <div className="flex flex-col items-center gap-4 rounded-2xl border border-gray-200 bg-white px-10 py-8 shadow-xl dark:border-gray-700 dark:bg-gray-900">
+        <div className="relative h-16 w-16">
+          <div className="absolute inset-0 animate-spin rounded-full border-4 border-blue-100 border-t-blue-600" />
+          <span className="absolute inset-0 flex items-center justify-center text-xl">🤖</span>
+        </div>
+        <div className="text-center">
+          <p className="text-sm font-bold text-gray-800 dark:text-gray-100">Applying AI scan…</p>
+          <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Loading the class roster and filling the score inputs</p>
+        </div>
+      </div>
+    </div>
+  ) : null;
+
   // ---------- Render ----------
   return (
     <div className={`min-h-screen px-4 sm:px-6 lg:px-8 py-8 ${theme === 'dark' ? 'bg-[#0B1120]' : 'bg-gradient-to-br from-blue-50 via-white to-blue-50'}`}>
+      {scanPreloader}
       {theme === 'dark' && <div className="fixed inset-0 z-0 opacity-20" style={{ backgroundImage: 'linear-gradient(rgba(59,130,246,0.1) 1px,transparent 1px),linear-gradient(90deg,rgba(59,130,246,0.1) 1px,transparent 1px)', backgroundSize: '60px 60px' }} />}
       <div className="relative z-10 max-w-7xl mx-auto">
         {uploadProgress !== null && (

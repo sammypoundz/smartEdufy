@@ -41,9 +41,19 @@ const categories = [
     ],
   },
   {
-    name: "Platform Management",
+    name: "School Management",
     items: [
       { name: "Schools", href: "/platform/schools", icon: BuildingOffice2Icon },
+      {
+        name: "AI Scoresheet Importer",
+        href: "/platform/scoresheet-importer",
+        icon: AcademicCapIcon,
+      },
+      {
+        name: "AI Subject Assignment",
+        href: "/platform/ai-subjects",
+        icon: Squares2X2Icon,
+      },
       { name: "Students & Staff", href: "/platform/people", icon: UsersIcon },
       {
         name: "Traffic & Activity",
