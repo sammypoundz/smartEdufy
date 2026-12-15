@@ -115,45 +115,35 @@ export default function AdminResults() {
     const ctx = pendingScan.context;
     if (ctx?.classId) setSelectedClassId(ctx.classId);
     if (ctx?.armId) setSelectedArmId(ctx.armId);
-    if (ctx?.subjectId) {
-      setSelectedSubjectId(ctx.subjectId);
-    } else if (ctx?.detectedSubject) {
-      // No explicit subject selection — resolve the subject the AI read off
-      // the sheet (header like "Subject: Biology") against this school's
-      // subject list once it has loaded, and select the best match.
-      const target = ctx.detectedSubject.toLowerCase().replace(/[^a-z]/g, "");
-      const pickByContext = () => {
-        setSubjects((current) => {
-          const hit = current.find(
-            (s) => s.name.toLowerCase().replace(/[^a-z]/g, "") === target,
-          );
-          if (hit) {
-            setSelectedSubjectId(hit.id);
-            toast.success(`Subject matched from sheet: ${hit.name}`);
-          } else {
-            toast(
-              `Sheet says "${ctx.detectedSubject}" — select the matching subject below if it isn't pre-filled.`,
-              { duration: 6000 },
-            );
-          }
-          return current;
-        });
-      };
-      // Subjects load asynchronously after the arm resolves — retry briefly.
-      let tries = 0;
-      const t = setInterval(() => {
-        tries++;
-        if (subjects.length > 0 || tries > 15) {
-          clearInterval(t);
-          pickByContext();
-        }
-      }, 400);
-      return () => clearInterval(t);
-    }
     if (ctx?.term) setSelectedTerm(ctx.term);
+    else if (ctx?.detectedTerm) setSelectedTerm(ctx.detectedTerm);
     if (ctx?.academicYearId) setSelectedAcademicYearId(ctx.academicYearId);
+    if (ctx?.subjectId) setSelectedSubjectId(ctx.subjectId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingScan]);
+
+  // Resolve the subject the AI read off the sheet (header like "Subject:
+  // Biology") against the school's subject list. Runs whenever subjects load
+  // or change, so it can't miss on a stale closure like the old interval did.
+  useEffect(() => {
+    const ctx = pendingScan?.context;
+    if (!ctx?.detectedSubject || ctx.subjectId) return;
+    if (subjects.length === 0) return; // still loading — retry on next load
+    const target = ctx.detectedSubject.toLowerCase().replace(/[^a-z]/g, "");
+    const hit = subjects.find(
+      (s) => s.name.toLowerCase().replace(/[^a-z]/g, "") === target,
+    );
+    if (hit) {
+      setSelectedSubjectId(hit.id);
+      toast.success(`Subject matched from sheet: ${hit.name}`);
+    } else {
+      toast(
+        `Sheet says "${ctx.detectedSubject}" — select the matching subject below if it isn't pre-filled.`,
+        { duration: 6000 },
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingScan, subjects]);
 
   // Fill score fields once the results table for the pushed scan is loaded.
   const [filledFromScan, setFilledFromScan] = useState<string | null>(null);
@@ -165,17 +155,38 @@ export default function AdminResults() {
     // Preloader starts the moment the compiler receives the pushed scan —
     // it covers the roster fetch + fill until the inputs are populated.
     setScanApplying(true);
+    // Safety net: if the roster/results can't be fetched (bad context, empty
+    // arm, network error) the fill effect below never fires — don't leave the
+    // user spinning on the preloader forever.
+    const timeout = setTimeout(() => {
+      setScanApplying(false);
+      toast.error(
+        'Could not apply the scan — check the class, subject and term selections and try again.',
+        { duration: 6000 },
+      );
+    }, 20000);
+    return () => clearTimeout(timeout);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pendingScan]);
   useEffect(() => {
-    if (!pendingScan || results.length === 0) return;
+    if (!pendingScan) return;
     if (filledFromScan) return; // already filled for this scan
+    // Apply as soon as the score table is loaded — even if it is empty
+    // (e.g. a class roster with no existing results) — so an empty table
+    // doesn't keep the preloader spinning.
+    if (results.length === 0 && !loading && students.length === 0) {
+      setScanApplying(false);
+      toast.error('The score table is empty — no students found for this class/arm.');
+      consumePendingScan();
+      return;
+    }
+    if (results.length === 0) return; // roster/results still loading
     fillScoresFromScan(pendingScan.rows);
     setFilledFromScan(pendingScan.rows.map(r => r.name).join('|'));
     consumePendingScan();
     setScanApplying(false); // inputs are populated — hide the preloader
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingScan, results]);
+  }, [pendingScan, results, loading]);
 
   // Grading scales (class-assigned group takes priority over school-wide)
   const [schoolScales, setSchoolScales] = useState<GradingScale[]>([]);
